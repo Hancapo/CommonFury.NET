@@ -1,0 +1,121 @@
+using CommonFury.Numerics;
+
+namespace CommonFury.Textures;
+
+/// <summary>Pixel operations on encoded surfaces, through RGBA8; the source is never modified and no container is written.</summary>
+/// <remarks>A result may reference the source's payload, as <see cref="TextureSurface"/> does.</remarks>
+public static partial class TextureProcessing
+{
+    /// <summary>Converts every stored mip through RGBA8, keeping the mip count.</summary>
+    /// <remarks>The same format returns the same surface, and changing only the sRGB tag keeps the bytes without recompression.
+    /// Other conversions may be lossy, including preview conversion of floating-point formats.</remarks>
+    public static TextureSurface ConvertFormat(TextureSurface surface, TextureFormat format, float quality = 1,
+        Bc1AlphaMode bc1Alpha = Bc1AlphaMode.Opaque)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        var options = new TextureEncodingOptions { Format = format, Quality = quality, GenerateMipmaps = false, Bc1Alpha = bc1Alpha };
+        options.ThrowIfInvalid(requireEncoder: surface.Format != format);
+        if (surface.Format == format)
+            return surface;
+        if (TextureFormats.Linear(surface.Format) == TextureFormats.Linear(format))
+            return new(surface.Width, surface.Height, format, surface.MipCount, surface.Data, surface.Shape);
+
+        TextureSubresource[] layout = TextureLayout.CreateSubresources(surface.Width, surface.Height, format, surface.MipCount, surface.Shape);
+        int length = checked(layout[^1].Mip.Offset + layout[^1].Mip.Length);
+        if (length > RgbaImage.DefaultMaximumBytes)
+            throw new ArgumentException("Converted mip chain exceeds the supported allocation limit.", nameof(surface));
+        var data = new byte[length];
+        foreach (var part in layout)
+        {
+            for (int z = 0; z < part.Depth; z++)
+            {
+                TextureSurface converted = TextureCodec.Encode(TextureCodec.Decode(surface, part.MipLevel, part.ArrayIndex, part.Face, z), options);
+                converted.Data.Span.CopyTo(data.AsSpan(part.Mip.Offset + z * part.SlicePitch, part.SlicePitch));
+            }
+        }
+        return new(surface.Width, surface.Height, format, surface.MipCount, data, surface.Shape);
+    }
+
+    /// <summary>Returns a resized surface; filtering uses the source color space by default.</summary>
+    /// <remarks>Without <paramref name="options"/>, keeps the source format, regenerates a full mip chain only when the source had
+    /// lower mips, infers BC1 punch-through from source alpha, and returns the source when the size is unchanged.
+    /// Given options select the whole output format, alpha and mip policy.</remarks>
+    public static TextureSurface Resize(TextureSurface surface, int width, int height, TextureEncodingOptions? options = null,
+        ImageResizeOptions? resizeOptions = null)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        RequireSingleImage(surface);
+        bool inferEncoding = options is null;
+        bool unchanged = inferEncoding && width == surface.Width && height == surface.Height;
+        options ??= new() { Format = surface.Format, GenerateMipmaps = surface.MipCount > 1 };
+        options.ThrowIfInvalid(requireEncoder: !unchanged);
+        resizeOptions ??= new(options.MipFilter, TextureFormats.IsSrgb(surface.Format) ? ImageColorSpace.Srgb : ImageColorSpace.Linear);
+        resizeOptions.ThrowIfInvalid();
+        if (unchanged)
+            return surface;
+        RgbaImage image = TextureCodec.Decode(surface);
+        if (inferEncoding)
+            options = options with { Bc1Alpha = SourceBc1Alpha(surface.Format, image) };
+        return TextureCodec.Encode(image.Resize(width, height, resizeOptions), options);
+    }
+
+    /// <summary>Regenerates lower mips from the decoded base image, keeping the mip 0 bytes and the format.</summary>
+    /// <remarks>Generated pixels use the format's linear/sRGB interpretation. A null <paramref name="bc1Alpha"/> is inferred from mip 0.</remarks>
+    public static TextureSurface GenerateMipmaps(TextureSurface surface, int minimumMipDimension = 1,
+        ImageFilter filter = ImageFilter.Mitchell, float quality = 1, Bc1AlphaMode? bc1Alpha = null)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        int count = TextureLayout.CalculateMipCount(surface.Width, surface.Height, minimumMipDimension);
+        RequireSingleImage(surface);
+        var options = new TextureEncodingOptions
+        {
+            Format = surface.Format,
+            Quality = quality,
+            GenerateMipmaps = true,
+            MinimumMipDimension = minimumMipDimension,
+            MipFilter = filter,
+            Bc1Alpha = bc1Alpha ?? Bc1AlphaMode.Opaque
+        };
+        options.ThrowIfInvalid(requireEncoder: count > 1);
+        if (count == 1 && surface.MipCount == 1)
+            return surface;
+        ReadOnlyMemory<byte> baseMip = surface.Data.Slice(surface.Mips[0].Offset, surface.Mips[0].Length);
+        if (count == 1)
+            return new(surface.Width, surface.Height, surface.Format, 1, baseMip);
+        RgbaImage image = TextureCodec.Decode(surface);
+        if (bc1Alpha is null)
+            options = options with { Bc1Alpha = SourceBc1Alpha(surface.Format, image) };
+        return TextureCodec.Encode(image, options, baseMip.Span);
+    }
+
+    /// <summary>Compares equal-size images by byte values: PSNR over RGB and RGBA, and a single-window luminance SSIM that
+    /// ignores alpha. No gamma conversion is applied.</summary>
+    public static TextureQualityMetrics Compare(RgbaImage original, RgbaImage candidate)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ArgumentNullException.ThrowIfNull(candidate);
+        if (original.Width != candidate.Width || original.Height != candidate.Height)
+            throw new ArgumentException("Images must have the same dimensions.", nameof(candidate));
+        return ImageMath.Compare(original.Pixels, candidate.Pixels);
+    }
+
+    /// <summary>Decodes <paramref name="mipLevel"/> first; HDR data is preview-converted, so this does not measure HDR fidelity.</summary>
+    public static TextureQualityMetrics Compare(RgbaImage original, TextureSurface candidate, int mipLevel = 0) =>
+        Compare(original, TextureCodec.Decode(candidate, mipLevel));
+
+    private static Bc1AlphaMode SourceBc1Alpha(TextureFormat format, RgbaImage image) =>
+        (format is TextureFormat.BC1Unorm or TextureFormat.BC1UnormSrgb) && image.HasTransparency
+            ? Bc1AlphaMode.PunchThrough : Bc1AlphaMode.Opaque;
+
+    private static void RequireSingleImage(TextureSurface surface)
+    {
+        if (!surface.Shape.IsSingleImage)
+            throw new NotSupportedException("This image operation requires a single 2D texture. Select and process its slices explicitly.");
+    }
+}
+
+/// <summary>Byte-domain PSNR in decibels and global luminance SSIM.</summary>
+/// <remarks>PSNR is positive infinity for identical channels. SSIM is 1 for identical RGB and ignores alpha.</remarks>
+public readonly record struct TextureQualityMetrics(double PsnrRgb, double PsnrRgba, double Ssim);
