@@ -26,7 +26,7 @@ extern "C" {
 /* Internal ABI between CommonFury's managed texture layer and this library; it is
  * not a public C API (that is CommonFury.Native) and may change with any release.
  *
- * ABI v3: native size_t, 32-bit int, cdecl. Inputs are borrowed for the call.
+ * ABI v4: native size_t, 32-bit int, cdecl. Inputs are borrowed for the call.
  * Each successful output is owned by the caller and must be released exactly
  * once with cftex_release_buffer. Failures return 0 and clear output fields.
  * Output arguments must be distinct writable storage, initially empty.
@@ -59,7 +59,8 @@ CFTEX_API int CFTEX_CALL cftex_image_resize(const uint8_t* pixels, size_t length
     int width, int height, int new_width, int new_height, int filter, int srgb,
     int float_channels, cftex_buffer* output) CFTEX_NOEXCEPT;
 
-/* DXGI: BC1 71/72, BC2 74/75, BC3 77/78, BC4 80, BC5 83, BC7 98/99.
+/* DXGI: BC1 71/72, BC2 74/75, BC3 77/78, BC4 80, BC5 83, BC7 98/99 use RGBA8.
+ * BC6H 95/96 uses packed float32 RGB, fixed encoder effort.
  * bc1_alpha: 0=opaque, 1=punch-through at alpha <128. quality must be finite
  * and in [0,1]. Partial 4x4 blocks extend the nearest image edge.
  */
@@ -67,13 +68,13 @@ CFTEX_API int CFTEX_CALL cftex_encode_mip(const uint8_t* rgba,
     size_t length, int width, int height, uint32_t dxgi_format, int bc1_alpha,
     float quality, cftex_buffer* output) CFTEX_NOEXCEPT;
 
-/* Also decodes BC6H UF16=95/SF16=96, clamped to [0,1] RGBA8 with alpha=255.
+/* float_rgb=1 returns packed float32 RGB for BC6H only. Otherwise output is RGBA8.
  * BC4 previews R as gray; BC5 produces RG, B=0, A=255. Signed BC4/BC5 are
  * unsupported. sRGB aliases preserve encoded channel values without a transfer.
  */
 CFTEX_API int CFTEX_CALL cftex_decode_mip(const uint8_t* data,
     size_t length, int width, int height, uint32_t dxgi_format,
-    cftex_buffer* output) CFTEX_NOEXCEPT;
+    int float_rgb, cftex_buffer* output) CFTEX_NOEXCEPT;
 
 CFTEX_API void CFTEX_CALL cftex_release_buffer(void* data) CFTEX_NOEXCEPT;
 

@@ -18,9 +18,10 @@ the declared license and attribution. The adapted BC1 source is marked.
 | bc7e ISPC | Same bc7enc_rdo commit | `bc7e.ispc`; Apache 2.0, Binomial LLC |
 | stb | `28d546d5eb77d4585506a20480f4de2e706dff4c` | `stb_image.h`, `stb_image_write.h`, `stb_image_resize2.h`; MIT option, Sean Barrett and contributors |
 | bcdec | Unmodified header from the TexFury commit above | BC1–7 decompression; MIT option, Sergii Kudlai |
+| DirectXTex | [`297b7979cc797f846720f7064fa36e15b77c87aa`](https://github.com/microsoft/DirectXTex/tree/297b7979cc797f846720f7064fa36e15b77c87aa) | CPU BC6H encoding from `DirectXTex/BC6HBC7.cpp` and its headers, MIT, Microsoft Corporation |
 | ISPC | Official Windows release 1.26.0 | Build compiler and generated CPU dispatch; BSD 3-Clause, Intel Corporation |
 
-CMake fetches bc7enc_rdo, stb and the official ISPC compiler from fixed HTTPS
+CMake fetches DirectXTex, bc7enc_rdo, stb and the official ISPC compiler from fixed HTTPS
 URLs with SHA-256 verification. It does not run the codecs' CMake projects,
 build scripts or container command-line tools. The small bcdec header is vendored with its complete
 license; SHA-256 of the upstream file (CRLF line endings) is

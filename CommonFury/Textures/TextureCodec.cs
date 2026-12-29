@@ -5,18 +5,17 @@ namespace CommonFury.Textures;
 /// <summary>Encodes RGBA8 images to texture formats with full mip chains, and decodes subresources back to RGBA8.</summary>
 /// <remarks>Block-compressed formats use the bundled native codec (Windows x64); uncompressed formats use
 /// <see cref="PixelCodec"/>. No container is read or written.</remarks>
-public static class TextureCodec
+public static partial class TextureCodec
 {
-    public static bool CanEncode(TextureFormat format) => PixelCodec.Supports(format) || format is
+    public static bool CanEncode(TextureFormat format) => PixelCodec.Supports(format) || TextureFormats.IsBc6H(format) || format is
         TextureFormat.BC1Unorm or TextureFormat.BC1UnormSrgb or TextureFormat.BC2Unorm or TextureFormat.BC2UnormSrgb
         or TextureFormat.BC3Unorm or TextureFormat.BC3UnormSrgb or TextureFormat.BC4Unorm or TextureFormat.BC5Unorm
         or TextureFormat.BC7Unorm or TextureFormat.BC7UnormSrgb;
 
-    /// <summary>Decoding also supports BC6H, which cannot be encoded.</summary>
-    public static bool CanDecode(TextureFormat format) => CanEncode(format) || format is TextureFormat.BC6HUf16 or TextureFormat.BC6HSf16;
+    public static bool CanDecode(TextureFormat format) => CanEncode(format);
 
     /// <summary>Encodes RGBA8 values as given; the target format decides their color space, and each generated mip is filtered
-    /// from <paramref name="image"/>.</summary>
+    /// from <paramref name="image"/>. BC6H ignores alpha. For HDR input, use <see cref="TextureProcessing.ConvertFormat"/>.</summary>
     /// <returns>A 2D surface over a new array that the caller owns.</returns>
     public static TextureSurface Encode(RgbaImage image, TextureEncodingOptions? options = null)
     {
@@ -45,6 +44,8 @@ public static class TextureCodec
         int length = checked(layout[^1].Offset + layout[^1].Length);
         if (length > RgbaImage.DefaultMaximumBytes)
             throw new ArgumentException("Encoded mip chain exceeds the supported allocation limit.", nameof(image));
+        if (TextureFormats.IsBc6H(options.Format))
+            return EncodeFloatChain(FloatRgb(image), image.Width, image.Height, options, layout, firstMip);
         var data = new byte[length];
         int first = 0;
         if (keepFirstMip)
@@ -72,6 +73,8 @@ public static class TextureCodec
 
     internal static void EncodeRows(ReadOnlySpan<byte> pixels, int width, int height, TextureEncodingOptions options, Span<byte> output)
     {
+        if (TextureFormats.IsBc6H(options.Format))
+            throw new ArgumentException("BC6H requires float RGB input.", nameof(options));
         if (PixelCodec.Supports(options.Format))
             PixelCodec.Encode(pixels, options.Format, output);
         else
@@ -80,10 +83,15 @@ public static class TextureCodec
 
     private readonly record struct EncodeStrip(int Level, int Row, int Rows);
 
-    private const int StripBlocks = 1024;
+    // BC6H fitting costs substantially more per block, so smaller jobs keep cores busy on medium-sized mips.
+    private static int RowsPerStrip(int width, TextureFormat format)
+    {
+        int blocks = TextureFormats.IsBc6H(format) ? 64 : 1024;
+        return Math.Max(1, blocks / ((width + 3) / 4));
+    }
 
     // Blocks encode independently and a strip of whole block rows clamps its partial edge exactly like the full mip, so
-    // block-compressed mips split into strips of about StripBlocks blocks that encode in any order to the same bytes. Small
+    // block-compressed mips split into strips of whole block rows that encode in any order to the same bytes. Small
     // mips, uncompressed formats and serial encodes keep one strip per mip.
     private static List<EncodeStrip> SplitMips(TextureMip[] layout, int first, TextureEncodingOptions options)
     {
@@ -92,7 +100,7 @@ public static class TextureCodec
         for (int level = first; level < layout.Length; level++)
         {
             int blockRows = (layout[level].Height + 3) / 4;
-            int step = split ? Math.Max(1, StripBlocks / ((layout[level].Width + 3) / 4)) : blockRows;
+            int step = split ? RowsPerStrip(layout[level].Width, options.Format) : blockRows;
             for (int row = 0; row < blockRows; row += step)
                 strips.Add(new(level, row, Math.Min(step, blockRows - row)));
         }

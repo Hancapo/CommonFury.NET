@@ -25,28 +25,28 @@ block_format describe_block_format(uint32_t format) {
 }
 
 void read_pixel_block(const uint8_t* source, const surface_extent& extent,
-    size_t block_index, uint8_t* block) {
+    size_t block_index, uint8_t* block, size_t stride) {
     const size_t x = (block_index % extent.blocks_x) * 4;
     const size_t y = (block_index / extent.blocks_x) * 4;
     for (size_t row = 0; row < 4; ++row) {
         const size_t source_y = std::min(y + row, static_cast<size_t>(extent.height - 1));
         for (size_t column = 0; column < 4; ++column) {
             const size_t source_x = std::min(x + column, static_cast<size_t>(extent.width - 1));
-            std::memcpy(block + (row * 4 + column) * 4,
-                source + (source_y * extent.width + source_x) * 4, 4);
+            std::memcpy(block + (row * 4 + column) * stride,
+                source + (source_y * extent.width + source_x) * stride, stride);
         }
     }
 }
 
 void write_pixel_block(const uint8_t* block, const surface_extent& extent,
-    size_t block_index, uint8_t* destination) {
+    size_t block_index, uint8_t* destination, size_t stride) {
     const size_t x = (block_index % extent.blocks_x) * 4;
     const size_t y = (block_index / extent.blocks_x) * 4;
     const size_t rows = std::min(size_t{4}, static_cast<size_t>(extent.height) - y);
     const size_t columns = std::min(size_t{4}, static_cast<size_t>(extent.width) - x);
     for (size_t row = 0; row < rows; ++row)
-        std::memcpy(destination + ((y + row) * extent.width + x) * 4,
-            block + row * 16, columns * 4);
+        std::memcpy(destination + ((y + row) * extent.width + x) * stride,
+            block + row * 4 * stride, columns * stride);
 }
 
 }

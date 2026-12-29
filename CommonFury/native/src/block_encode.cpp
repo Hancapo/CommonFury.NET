@@ -76,15 +76,18 @@ int CFTEX_CALL cftex_encode_mip(const uint8_t* rgba, size_t length,
     return write_output(output, [&] {
         const surface_extent extent(width, height);
         const auto format = describe_block_format(dxgi_format);
-        require_input(rgba, length, extent.rgba_bytes);
-        if (format.encoding == block_encoding::bc6_unsigned || format.encoding == block_encoding::bc6_signed)
-            throw std::invalid_argument("BC6H encoding is unsupported.");
+        const bool hdr = format.encoding == block_encoding::bc6_unsigned || format.encoding == block_encoding::bc6_signed;
+        require_input(rgba, length, hdr ? checked_product(extent.rgba_bytes, 3) : extent.rgba_bytes);
         if (bc1_alpha != 0 && bc1_alpha != 1)
             throw std::invalid_argument("BC1 alpha mode must be opaque or punch-through.");
         if (!std::isfinite(quality) || quality < 0 || quality > 1)
             throw std::invalid_argument("Texture quality must be finite and between 0 and 1.");
-        initialize_encoders();
         owned_buffer result(extent.block_bytes(format.bytes));
+        if (hdr) {
+            encode_bc6h(rgba, extent, format.encoding == block_encoding::bc6_signed, result.data());
+            return result;
+        }
+        initialize_encoders();
         if (format.encoding == block_encoding::bc7) {
             encode_bc7(rgba, extent, quality, format.srgb, result.data());
         } else {

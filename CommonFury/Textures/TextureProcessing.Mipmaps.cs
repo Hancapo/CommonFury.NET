@@ -2,7 +2,7 @@ namespace CommonFury.Textures;
 
 public static partial class TextureProcessing
 {
-    private static TextureSurface GenerateFilteredMipmaps(TextureSurface surface, ReadOnlySpan<byte> baseMip, int count,
+    private static TextureSurface GenerateVolumeMipmaps(TextureSurface surface, ReadOnlySpan<byte> baseMip, int count,
         TextureEncodingOptions options, bool inferAlpha, int floatChannels)
     {
         int depth = surface.Shape.Depth;
@@ -17,7 +17,7 @@ public static partial class TextureProcessing
         {
             if (floatChannels != 0)
             {
-                slices[z] = PixelCodec.DecodeFloat(surface.GetEncodedSlice(depthSlice: z), surface.Format);
+                slices[z] = TextureCodec.DecodeFloat(surface, floatChannels, z: z);
                 continue;
             }
             var image = TextureCodec.Decode(surface, depthSlice: z);
@@ -33,15 +33,15 @@ public static partial class TextureProcessing
         {
             TextureMip mip = part.Mip;
             byte[] pixels = FilterLevel(surface, slices, part, resize, floatChannels, pixelBytes);
-            var output = data.AsSpan(mip.Offset, mip.Length);
-            if (floatChannels != 0)
-                PixelCodec.EncodeFloat(pixels, surface.Format, output);
-            else
+            int sliceBytes = pixels.Length / part.Depth;
+            for (int z = 0; z < part.Depth; z++)
             {
-                int sliceBytes = RgbaImage.ByteCount(mip.Width, mip.Height);
-                for (int z = 0; z < part.Depth; z++)
-                    TextureCodec.EncodeRows(pixels.AsSpan(z * sliceBytes, sliceBytes), mip.Width, mip.Height, options,
-                        output.Slice(z * part.SlicePitch, part.SlicePitch));
+                var plane = pixels.AsMemory(z * sliceBytes, sliceBytes);
+                var output = data.AsMemory(mip.Offset + z * part.SlicePitch, part.SlicePitch);
+                if (floatChannels != 0)
+                    TextureCodec.EncodeFloat(plane, mip.Width, mip.Height, options, output);
+                else
+                    TextureCodec.EncodeRows(plane.Span, mip.Width, mip.Height, options, output.Span);
             }
         }
         return new(surface.Width, surface.Height, surface.Format, count, data, surface.Shape);
