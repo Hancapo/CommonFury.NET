@@ -26,7 +26,7 @@ extern "C" {
 /* Internal ABI between CommonFury's managed texture layer and this library; it is
  * not a public C API (that is CommonFury.Native) and may change with any release.
  *
- * ABI v2: native size_t, 32-bit int, cdecl. Inputs are borrowed for the call.
+ * ABI v3: native size_t, 32-bit int, cdecl. Inputs are borrowed for the call.
  * Each successful output is owned by the caller and must be released exactly
  * once with cftex_release_buffer. Failures return 0 and clear output fields.
  * Output arguments must be distinct writable storage, initially empty.
@@ -52,11 +52,12 @@ CFTEX_API int CFTEX_CALL cftex_image_encode(const uint8_t* rgba, size_t length,
     int width, int height, int file_format, int quality, cftex_buffer* output) CFTEX_NOEXCEPT;
 
 /* filter: Box=0, Triangle=1, CubicBSpline=2, CatmullRom=3, Mitchell=4, Point=5.
- * srgb: 0=linear RGB, 1=sRGB RGB. Straight alpha is weighted and stays linear.
+ * float_channels: 0 for RGBA8, 1..4 for linear float32 R, RG, RGB or RGBA.
+ * srgb: 0=linear, 1=sRGB (RGBA8 only). Straight alpha is weighted and stays linear.
  */
-CFTEX_API int CFTEX_CALL cftex_image_resize(const uint8_t* rgba, size_t length,
+CFTEX_API int CFTEX_CALL cftex_image_resize(const uint8_t* pixels, size_t length,
     int width, int height, int new_width, int new_height, int filter, int srgb,
-    cftex_buffer* output) CFTEX_NOEXCEPT;
+    int float_channels, cftex_buffer* output) CFTEX_NOEXCEPT;
 
 /* DXGI: BC1 71/72, BC2 74/75, BC3 77/78, BC4 80, BC5 83, BC7 98/99.
  * bc1_alpha: 0=opaque, 1=punch-through at alpha <128. quality must be finite

@@ -24,7 +24,7 @@ void verify_images(const std::array<uint8_t, 64>& pixels) {
         require(cftex_image_decode(encoded.value.data, encoded.value.size, 64, &decoded.value, &width, &height), "Image decode");
         require(width == 4 && height == 4 && decoded.value.size == 64, "Image dimensions");
         if (format != 1) require(std::memcmp(pixels.data(), decoded.value.data, 64) == 0, "RGBA image roundtrip");
-        require(cftex_image_resize(decoded.value.data, 64, 4, 4, 3, 2, 4, 1, &resized.value), "Image resize");
+        require(cftex_image_resize(decoded.value.data, 64, 4, 4, 3, 2, 4, 1, 0, &resized.value), "Image resize");
         require(resized.value.size == 24, "Resize dimensions");
     }
 }
@@ -56,14 +56,25 @@ void verify_failure(const std::array<uint8_t, 64>& pixels) {
     require(!cftex_encode_mip(pixels.data(), 64, 4, 4, 81, 0, 0.5f, &output), "Signed BC4 rejection");
     require(!cftex_decode_mip(pixels.data(), 16, 4, 4, 84, &output), "Signed BC5 rejection");
     require(!cftex_encode_mip(pixels.data(), 64, 4, 4, 95, 0, 0.5f, &output), "BC6H encode rejection");
-    require(!cftex_image_resize(pixels.data(), 64, 4, 4, 1 << 25, 1, 4, 1, &output), "Oversized dimension rejection");
+    require(!cftex_image_resize(pixels.data(), 64, 4, 4, 1 << 25, 1, 4, 1, 0, &output), "Oversized dimension rejection");
+    require(!cftex_image_resize(pixels.data(), 64, 4, 4, 1, 1, 0, 0, 5, &output), "Invalid channel count");
+    require(!cftex_image_resize(pixels.data(), 64, 4, 4, 1, 1, 0, 1, 1, &output), "Float sRGB rejection");
+    require(!cftex_image_resize(pixels.data(), 64, 4, 4, 1, 1, 0, 0, 2, &output), "Short float input");
 }
 
 }
 
 int main() {
     try {
-        require(cftex_version() == 2, "ABI version");
+        require(cftex_version() == 3, "ABI version");
+        const float samples[] = {-2.f, 6.f};
+        buffer resized;
+        require(cftex_image_resize(reinterpret_cast<const uint8_t*>(samples), sizeof(samples),
+            2, 1, 1, 1, 0, 0, 1, &resized.value), "Float resize");
+        float average;
+        require(resized.value.size == sizeof(average), "Float output size");
+        std::memcpy(&average, resized.value.data, sizeof(average));
+        require(average == 2.f, "Float range preservation");
         std::array<uint8_t, 64> pixels;
         for (size_t index = 0; index < 16; ++index) {
             pixels[index * 4] = 220;
