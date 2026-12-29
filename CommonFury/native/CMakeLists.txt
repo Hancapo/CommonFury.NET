@@ -23,7 +23,12 @@ FetchContent_Declare(cftex_stb
     URL_HASH SHA256=4ef16a0e174bc33887fec582b01ca239155466e0b48081cc27304298556bed47
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
     SOURCE_SUBDIR commonfury-source-only)
-FetchContent_MakeAvailable(cftex_bc7 cftex_stb)
+FetchContent_Declare(cftex_directxtex
+    URL https://codeload.github.com/microsoft/DirectXTex/tar.gz/297b7979cc797f846720f7064fa36e15b77c87aa
+    URL_HASH SHA256=e83f5f94e0899879c87073e9a60e46df17a061a2c05b7e0496f8759d8f7b848c
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    SOURCE_SUBDIR commonfury-source-only)
+FetchContent_MakeAvailable(cftex_bc7 cftex_stb cftex_directxtex)
 
 if(NOT CFTEX_ISPC_EXECUTABLE)
     FetchContent_Declare(cftex_ispc
@@ -57,7 +62,8 @@ add_custom_command(
     VERBATIM)
 set_source_files_properties(${cftex_ispc_objects} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
-add_library(commonfury_texture_codecs OBJECT "${cftex_bc7_SOURCE_DIR}/rgbcx.cpp" src/stb_implementations.cpp)
+add_library(commonfury_texture_codecs OBJECT "${cftex_bc7_SOURCE_DIR}/rgbcx.cpp" src/stb_implementations.cpp
+    "${cftex_directxtex_SOURCE_DIR}/DirectXTex/BC6HBC7.cpp")
 target_compile_features(commonfury_texture_codecs PRIVATE cxx_std_17)
 target_include_directories(commonfury_texture_codecs SYSTEM PRIVATE "${cftex_bc7_SOURCE_DIR}" "${cftex_stb_SOURCE_DIR}")
 target_compile_definitions(commonfury_texture_codecs PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
@@ -65,14 +71,15 @@ target_compile_options(commonfury_texture_codecs PRIVATE /W0 /EHsc)
 
 add_library(commonfury_texture SHARED
     src/boundary.cpp src/stb_memory.cpp src/image_codec.cpp src/image_resize.cpp
-    src/block_surface.cpp src/bc1_alpha.cpp src/block_encode.cpp src/block_decode.cpp
+    src/block_surface.cpp src/bc1_alpha.cpp src/bc6h.cpp src/block_encode.cpp src/block_decode.cpp
     ${cftex_ispc_objects} "${cftex_generated}/bc7e_ispc.h"
     $<TARGET_OBJECTS:commonfury_texture_codecs>)
 target_compile_features(commonfury_texture PRIVATE cxx_std_17)
 target_compile_definitions(commonfury_texture PRIVATE COMMONFURY_TEXTURE_EXPORTS NOMINMAX _CRT_SECURE_NO_WARNINGS)
 target_include_directories(commonfury_texture PUBLIC src)
 target_include_directories(commonfury_texture SYSTEM PRIVATE
-    "${cftex_bc7_SOURCE_DIR}" "${cftex_stb_SOURCE_DIR}" "${cftex_generated}" vendor/bcdec)
+    "${cftex_bc7_SOURCE_DIR}" "${cftex_stb_SOURCE_DIR}" "${cftex_generated}" vendor/bcdec
+    "${cftex_directxtex_SOURCE_DIR}/DirectXTex")
 target_compile_options(commonfury_texture PRIVATE /W4 /EHsc)
 set_target_properties(commonfury_texture commonfury_texture_codecs PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

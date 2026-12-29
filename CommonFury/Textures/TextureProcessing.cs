@@ -6,9 +6,11 @@ namespace CommonFury.Textures;
 /// <remarks>A result may reference the source's payload, as <see cref="TextureSurface"/> does.</remarks>
 public static partial class TextureProcessing
 {
-    /// <summary>Converts every stored mip through RGBA8, keeping the mip count.</summary>
+    /// <summary>Converts every stored mip, keeping the mip count. Floating-point formats, including BC6H,
+    /// convert between each other through linear float32. Other conversions use RGBA8.</summary>
     /// <remarks>The same format returns the same surface, and changing only the sRGB tag keeps the bytes without recompression.
-    /// Other conversions may be lossy, including preview conversion of floating-point formats.</remarks>
+    /// BC6H compresses RGB with fixed effort and drops alpha. NaN becomes zero. Finite range is limited to
+    /// ±65504 for signed BC6H and 0..65504 for unsigned. Conversions through RGBA8 clip HDR to [0,1].</remarks>
     public static TextureSurface ConvertFormat(TextureSurface surface, TextureFormat format, float quality = 1,
         Bc1AlphaMode bc1Alpha = Bc1AlphaMode.Opaque)
     {
@@ -25,12 +27,23 @@ public static partial class TextureProcessing
         if (length > RgbaImage.DefaultMaximumBytes)
             throw new ArgumentException("Converted mip chain exceeds the supported allocation limit.", nameof(surface));
         var data = new byte[length];
+        int channels = PixelCodec.FloatChannels(format);
+        bool useFloat = channels != 0 && PixelCodec.FloatChannels(surface.Format) != 0;
         foreach (var part in layout)
         {
             for (int z = 0; z < part.Depth; z++)
             {
-                TextureSurface converted = TextureCodec.Encode(TextureCodec.Decode(surface, part.MipLevel, part.ArrayIndex, part.Face, z), options);
-                converted.Data.Span.CopyTo(data.AsSpan(part.Mip.Offset + z * part.SlicePitch, part.SlicePitch));
+                var output = data.AsMemory(part.Mip.Offset + z * part.SlicePitch, part.SlicePitch);
+                if (useFloat)
+                {
+                    var pixels = TextureCodec.DecodeFloat(surface, channels, part.MipLevel, part.ArrayIndex, part.Face, z);
+                    TextureCodec.EncodeFloat(pixels, part.Mip.Width, part.Mip.Height, options, output);
+                }
+                else
+                {
+                    var image = TextureCodec.Decode(surface, part.MipLevel, part.ArrayIndex, part.Face, z);
+                    TextureCodec.Encode(image, options).Data.CopyTo(output);
+                }
             }
         }
         return new(surface.Width, surface.Height, format, surface.MipCount, data, surface.Shape);
@@ -55,6 +68,18 @@ public static partial class TextureProcessing
         resizeOptions.ThrowIfInvalid();
         if (unchanged)
             return surface;
+        int channels = PixelCodec.FloatChannels(options.Format);
+        if (channels != 0 && PixelCodec.FloatChannels(surface.Format) != 0)
+        {
+            if (resizeOptions.ColorSpace != ImageColorSpace.Linear)
+                throw new ArgumentException("HDR resizing requires linear filtering.", nameof(resizeOptions));
+            TextureCodec.FloatByteCount(width, height, channels);
+            var pixels = TextureCodec.DecodeFloat(surface, channels);
+            if (surface.Width != width || surface.Height != height)
+                pixels = TextureNative.ResizeImage(pixels.Span, surface.Width, surface.Height, width, height, resizeOptions, channels);
+            int levels = options.GenerateMipmaps ? TextureLayout.CalculateMipCount(width, height, options.MinimumMipDimension) : 1;
+            return TextureCodec.EncodeFloatChain(pixels, width, height, options, TextureLayout.CreateMips(width, height, options.Format, levels));
+        }
         RgbaImage image = TextureCodec.Decode(surface);
         if (inferEncoding)
             options = options with { Bc1Alpha = SourceBc1Alpha(surface.Format, image) };
@@ -62,7 +87,7 @@ public static partial class TextureProcessing
     }
 
     /// <summary>Regenerates lower mips of a 2D image or volume from mip 0, keeping its exact bytes, format and shape.</summary>
-    /// <remarks>Each level filters mip 0 along all spatial axes. Uncompressed floating-point formats use linear
+    /// <remarks>Each level filters mip 0 along all spatial axes. Floating-point formats including BC6H use linear
     /// float32 channels until the final write to the original format. Other formats use RGBA8 and the format's
     /// linear/sRGB interpretation. A null <paramref name="bc1Alpha"/> is inferred across all base slices.</remarks>
     public static TextureSurface GenerateMipmaps(TextureSurface surface, int minimumMipDimension = 1,
@@ -88,8 +113,14 @@ public static partial class TextureProcessing
         if (count == 1)
             return new(surface.Width, surface.Height, surface.Format, 1, baseMip, surface.Shape);
         int floatChannels = PixelCodec.FloatChannels(surface.Format);
-        if (surface.Shape.Dimension == TextureDimension.Volume || floatChannels != 0)
-            return GenerateFilteredMipmaps(surface, baseMip.Span, count, options, bc1Alpha is null, floatChannels);
+        if (surface.Shape.Dimension == TextureDimension.Volume)
+            return GenerateVolumeMipmaps(surface, baseMip.Span, count, options, bc1Alpha is null, floatChannels);
+        if (floatChannels != 0)
+        {
+            var layout = TextureLayout.CreateMips(surface.Width, surface.Height, surface.Format, count);
+            var pixels = TextureCodec.DecodeFloat(surface, floatChannels);
+            return TextureCodec.EncodeFloatChain(pixels, surface.Width, surface.Height, options, layout, baseMip.Span);
+        }
         RgbaImage image = TextureCodec.Decode(surface);
         if (bc1Alpha is null)
             options = options with { Bc1Alpha = SourceBc1Alpha(surface.Format, image) };

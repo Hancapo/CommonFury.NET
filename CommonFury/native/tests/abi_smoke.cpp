@@ -35,7 +35,7 @@ void verify_blocks(const std::array<uint8_t, 64>& pixels) {
         buffer encoded, decoded;
         require(cftex_encode_mip(pixels.data(), pixels.size(), 4, 4, format, 1, 0.5f, &encoded.value), "BC encode");
         require(encoded.value.size == (format == 71 || format == 72 || format == 80 ? 8u : 16u), "BC block size");
-        require(cftex_decode_mip(encoded.value.data, encoded.value.size, 4, 4, format, &decoded.value), "BC decode");
+        require(cftex_decode_mip(encoded.value.data, encoded.value.size, 4, 4, format, 0, &decoded.value), "BC decode");
         require(decoded.value.size == 64, "BC decoded size");
         if (format == 71 || format == 72)
             require(decoded.value.data[3] == 0 && decoded.value.data[7] == 255, "BC1 punch-through alpha");
@@ -43,9 +43,22 @@ void verify_blocks(const std::array<uint8_t, 64>& pixels) {
             for (size_t index = 3; index < 64; index += 4)
                 require(decoded.value.data[index] == pixels[index], "BC2 explicit alpha");
     }
+    for (uint32_t format : {95u, 96u}) {
+        buffer encoded, decoded;
+        float samples[48];
+        std::fill_n(samples, 48, format == 95 ? 4.f : -4.f);
+        require(cftex_encode_mip(reinterpret_cast<const uint8_t*>(samples), sizeof(samples), 4, 4,
+            format, 0, 1.f, &encoded.value), "BC6H encode");
+        require(encoded.value.size == 16, "BC6H block size");
+        require(cftex_decode_mip(encoded.value.data, 16, 4, 4, format, 1, &decoded.value), "BC6H decode");
+        require(decoded.value.size == sizeof(samples), "BC6H output size");
+        float value;
+        std::memcpy(&value, decoded.value.data, sizeof(value));
+        require(value > samples[0] - .1f && value < samples[0] + .1f, "BC6H range");
+    }
     buffer opaque, decoded;
     require(cftex_encode_mip(pixels.data(), pixels.size(), 4, 4, 71, 0, 0.5f, &opaque.value), "Opaque BC1 encode");
-    require(cftex_decode_mip(opaque.value.data, opaque.value.size, 4, 4, 71, &decoded.value), "Opaque BC1 decode");
+    require(cftex_decode_mip(opaque.value.data, opaque.value.size, 4, 4, 71, 0, &decoded.value), "Opaque BC1 decode");
     require(decoded.value.data[3] == 255, "Opaque BC1 alpha");
 }
 
@@ -54,8 +67,8 @@ void verify_failure(const std::array<uint8_t, 64>& pixels) {
     require(!cftex_encode_mip(pixels.data(), 63, 4, 4, 71, 0, 0.5f, &output), "Short input rejection");
     require(!output.data && output.size == 0 && std::strlen(cftex_last_error()), "Empty failure output and error");
     require(!cftex_encode_mip(pixels.data(), 64, 4, 4, 81, 0, 0.5f, &output), "Signed BC4 rejection");
-    require(!cftex_decode_mip(pixels.data(), 16, 4, 4, 84, &output), "Signed BC5 rejection");
-    require(!cftex_encode_mip(pixels.data(), 64, 4, 4, 95, 0, 0.5f, &output), "BC6H encode rejection");
+    require(!cftex_decode_mip(pixels.data(), 16, 4, 4, 84, 0, &output), "Signed BC5 rejection");
+    require(!cftex_encode_mip(pixels.data(), 64, 4, 4, 95, 0, 0.5f, &output), "Short BC6H input rejection");
     require(!cftex_image_resize(pixels.data(), 64, 4, 4, 1 << 25, 1, 4, 1, 0, &output), "Oversized dimension rejection");
     require(!cftex_image_resize(pixels.data(), 64, 4, 4, 1, 1, 0, 0, 5, &output), "Invalid channel count");
     require(!cftex_image_resize(pixels.data(), 64, 4, 4, 1, 1, 0, 1, 1, &output), "Float sRGB rejection");
@@ -66,7 +79,7 @@ void verify_failure(const std::array<uint8_t, 64>& pixels) {
 
 int main() {
     try {
-        require(cftex_version() == 3, "ABI version");
+        require(cftex_version() == 4, "ABI version");
         const float samples[] = {-2.f, 6.f};
         buffer resized;
         require(cftex_image_resize(reinterpret_cast<const uint8_t*>(samples), sizeof(samples),

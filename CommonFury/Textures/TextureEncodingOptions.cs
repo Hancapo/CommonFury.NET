@@ -9,7 +9,7 @@ public enum Bc1AlphaMode { Opaque, PunchThrough }
 public sealed record TextureEncodingOptions
 {
     public TextureFormat Format { get; init; } = TextureFormat.BC7UnormSrgb;
-    /// <summary>Encoder effort from 0 (fastest) to 1 (best).</summary>
+    /// <summary>Encoder effort from 0 (fastest) to 1 (best). BC6H uses fixed effort.</summary>
     public float Quality { get; init; } = 1;
     public bool GenerateMipmaps { get; init; } = true;
     public int MinimumMipDimension { get; init; } = 1;

@@ -4,6 +4,7 @@
 #define BCDEC_IMPLEMENTATION
 #include "bcdec.h"
 #include <cstring>
+#include <climits>
 
 using namespace commonfury::texture;
 
@@ -61,12 +62,16 @@ void decode_block(block_encoding format, const uint8_t* block, uint8_t* pixels) 
 }
 
 int CFTEX_CALL cftex_decode_mip(const uint8_t* data, size_t length,
-    int width, int height, uint32_t dxgi_format, cftex_buffer* output) noexcept {
+    int width, int height, uint32_t dxgi_format, int float_rgb, cftex_buffer* output) noexcept {
     return write_output(output, [&] {
         const surface_extent extent(width, height);
         const auto format = describe_block_format(dxgi_format);
         require_input(data, length, extent.block_bytes(format.bytes));
-        owned_buffer result(extent.rgba_bytes);
+        if (float_rgb && (float_rgb != 1 || (format.encoding != block_encoding::bc6_unsigned && format.encoding != block_encoding::bc6_signed)))
+            throw std::invalid_argument("Float RGB decoding requires BC6H.");
+        const auto size = float_rgb ? checked_product(extent.rgba_bytes, 3) : extent.rgba_bytes;
+        if (size > INT_MAX) throw std::invalid_argument("Decoded image exceeds 2 GiB.");
+        owned_buffer result(size);
         const size_t count = extent.blocks_x * extent.blocks_y;
         alignas(16) uint8_t pixels[64];
         alignas(16) uint8_t block[16];
@@ -74,6 +79,12 @@ int CFTEX_CALL cftex_decode_mip(const uint8_t* data, size_t length,
             // Upstream decoders use integer loads. The public input may be
             // unaligned, so copy exactly one block into aligned local storage.
             std::memcpy(block, data + index * format.bytes, format.bytes);
+            if (float_rgb) {
+                float rgb[48];
+                bcdec_bc6h_float(block, rgb, 12, format.encoding == block_encoding::bc6_signed);
+                write_pixel_block(reinterpret_cast<const uint8_t*>(rgb), extent, index, result.data(), 3 * sizeof(float));
+                continue;
+            }
             decode_block(format.encoding, block, pixels);
             write_pixel_block(pixels, extent, index, result.data());
         }

@@ -190,13 +190,13 @@ public sealed class TextureCodecTests
         Assert.Throws<ArgumentOutOfRangeException>(() => TextureCodec.Encode(image, new() { MipFilter = (ImageFilter)99 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => TextureCodec.Encode(image, new() { Bc1Alpha = (Bc1AlphaMode)7 }));
         Assert.Throws<ArgumentException>(() => TextureCodec.Encode(image, new() { Format = TextureFormat.BC3Unorm, Bc1Alpha = Bc1AlphaMode.PunchThrough }));
-        Assert.Throws<NotSupportedException>(() => TextureCodec.Encode(image, new() { Format = TextureFormat.BC6HUf16 }));
-        Assert.False(TextureCodec.CanEncode(TextureFormat.BC6HUf16));
+        Assert.Throws<NotSupportedException>(() => TextureCodec.Encode(image, new() { Format = TextureFormat.BC4Snorm }));
+        Assert.False(TextureCodec.CanEncode(TextureFormat.BC4Snorm));
         Assert.True(TextureCodec.CanDecode(TextureFormat.BC6HUf16));
         Assert.False(TextureCodec.CanDecode(TextureFormat.BC4Snorm));
 
-        new TextureEncodingOptions { Format = TextureFormat.BC6HUf16 }.ThrowIfInvalid(requireEncoder: false);
-        Assert.Throws<NotSupportedException>(() => new TextureEncodingOptions { Format = TextureFormat.BC6HUf16 }.ThrowIfInvalid());
+        new TextureEncodingOptions { Format = TextureFormat.BC4Snorm }.ThrowIfInvalid(requireEncoder: false);
+        Assert.Throws<NotSupportedException>(() => new TextureEncodingOptions { Format = TextureFormat.BC4Snorm }.ThrowIfInvalid());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ImageResizeOptions((ImageFilter)99).ThrowIfInvalid());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ImageResizeOptions(ColorSpace: (ImageColorSpace)2).ThrowIfInvalid());
         Assert.Throws<ArgumentOutOfRangeException>(() => image.Resize(2, 2, new ImageResizeOptions((ImageFilter)99)));

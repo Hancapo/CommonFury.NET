@@ -15,8 +15,8 @@ internal static unsafe partial class TextureNative
         if (versionChecked)
             return;
         uint version = CodecVersion();
-        if (version != 3)
-            throw new NotSupportedException($"Unsupported native texture codec ABI {version}; expected 3.");
+        if (version != 4)
+            throw new NotSupportedException($"Unsupported native texture codec ABI {version}; expected 4.");
         versionChecked = true;
     }
 
@@ -70,12 +70,12 @@ internal static unsafe partial class TextureNative
         }
     }
 
-    internal static byte[] DecodeMip(ReadOnlySpan<byte> encoded, int width, int height, TextureFormat format)
+    internal static byte[] DecodeMip(ReadOnlySpan<byte> encoded, int width, int height, TextureFormat format, bool floatRgb = false)
     {
         RequireVersion();
         fixed (byte* input = encoded)
         {
-            int status = DecodeNativeMip(input, (nuint)encoded.Length, width, height, (uint)format, out NativeBuffer output);
+            int status = DecodeNativeMip(input, (nuint)encoded.Length, width, height, (uint)format, floatRgb ? 1 : 0, out NativeBuffer output);
             return CopyAndRelease(output, status, invalidInput: true);
         }
     }
@@ -117,7 +117,7 @@ internal static unsafe partial class TextureNative
     [LibraryImport(Library, EntryPoint = "cftex_encode_mip")]
     private static partial int EncodeNativeMip(byte* data, nuint length, int width, int height, uint format, int bc1Alpha, float quality, out NativeBuffer output);
     [LibraryImport(Library, EntryPoint = "cftex_decode_mip")]
-    private static partial int DecodeNativeMip(byte* data, nuint length, int width, int height, uint format, out NativeBuffer output);
+    private static partial int DecodeNativeMip(byte* data, nuint length, int width, int height, uint format, int floatRgb, out NativeBuffer output);
     [LibraryImport(Library, EntryPoint = "cftex_release_buffer")]
     private static partial void ReleaseBuffer(nint data);
     [LibraryImport(Library, EntryPoint = "cftex_last_error")]

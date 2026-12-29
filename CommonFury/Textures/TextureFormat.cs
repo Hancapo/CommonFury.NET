@@ -72,6 +72,9 @@ public static class TextureFormats
         return bytes != 0;
     }
 
+    /// <summary>Whether the format stores signed or unsigned BC6H RGB blocks.</summary>
+    public static bool IsBc6H(TextureFormat format) => format is TextureFormat.BC6HUf16 or TextureFormat.BC6HSf16;
+
     /// <summary>BC1–BC7: 4×4 pixel blocks.</summary>
     public static bool IsBlockCompressed(TextureFormat format) => format is >= TextureFormat.BC1Unorm and <= TextureFormat.BC5Snorm
         or >= TextureFormat.BC6HUf16 and <= TextureFormat.BC7UnormSrgb;

@@ -9,7 +9,7 @@ public static partial class PixelCodec
     {
         TextureFormat.R16Float or TextureFormat.R32Float => 1,
         TextureFormat.R16G16Float or TextureFormat.R32G32Float => 2,
-        TextureFormat.R11G11B10Float => 3,
+        TextureFormat.R11G11B10Float or TextureFormat.BC6HUf16 or TextureFormat.BC6HSf16 => 3,
         TextureFormat.R16G16B16A16Float or TextureFormat.R32G32B32A32Float => 4,
         _ => 0
     };

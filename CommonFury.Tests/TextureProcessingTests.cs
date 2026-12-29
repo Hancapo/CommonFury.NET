@@ -11,8 +11,8 @@ public sealed class TextureProcessingTests
         TextureSurface original = Surface(TextureFormat.R8G8B8A8Unorm, Foliage(padded: true));
         Assert.Same(original, TextureProcessing.ConvertFormat(original, original.Format));
         Assert.Same(original, TextureProcessing.Resize(original, 16, 16));
-        var decodeOnly = new TextureSurface(4, 4, TextureFormat.BC6HUf16, 1, new byte[16]);
-        Assert.Same(decodeOnly, TextureProcessing.ConvertFormat(decodeOnly, decodeOnly.Format));
+        var unsupported = new TextureSurface(4, 4, TextureFormat.BC5Snorm, 1, new byte[16]);
+        Assert.Same(unsupported, TextureProcessing.ConvertFormat(unsupported, unsupported.Format));
         TextureSurface retagged = TextureProcessing.ConvertFormat(original, TextureFormat.R8G8B8A8UnormSrgb);
         Assert.Equal(original.Data.ToArray(), retagged.Data.ToArray());
         TextureSurface mipped = TextureProcessing.GenerateMipmaps(original);
@@ -104,10 +104,10 @@ public sealed class TextureProcessingTests
     }
 
     [Fact]
-    public void DecodeOnlyVolumesCanKeepTheirBaseWithoutAnEncoder()
+    public void UnsupportedVolumesCanKeepTheirBaseWithoutAnEncoder()
     {
         var shape = new TextureShape(TextureDimension.Volume, 2);
-        var source = new TextureSurface(4, 4, TextureFormat.BC6HUf16, 2, new byte[48], shape);
+        var source = new TextureSurface(4, 4, TextureFormat.BC5Snorm, 2, new byte[48], shape);
         var trimmed = TextureProcessing.GenerateMipmaps(source, minimumMipDimension: 4);
         Assert.Equal(shape, trimmed.Shape);
         Assert.Equal(32, trimmed.Data.Length);
