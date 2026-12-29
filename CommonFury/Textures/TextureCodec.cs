@@ -52,7 +52,7 @@ public static class TextureCodec
             firstMip.CopyTo(data);
             first = 1;
         }
-        var resize = new ImageResizeOptions(options.MipFilter, TextureFormats.IsSrgb(options.Format) ? ImageColorSpace.Srgb : ImageColorSpace.Linear);
+        var resize = options.MipResizeOptions;
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = options.MaxDegreeOfParallelism };
         var images = new RgbaImage[count];
         For(first, count, parallel, level => images[level] = image.Resize(layout[level].Width, layout[level].Height, resize));
@@ -62,16 +62,20 @@ public static class TextureCodec
             (int level, int row, int rows) = strips[index];
             TextureMip mip = layout[level];
             ReadOnlySpan<byte> pixels = images[level].Pixels;
-            if (PixelCodec.Supports(options.Format))
-            {
-                PixelCodec.Encode(pixels, options.Format, data.AsSpan(mip.Offset, mip.Length));
-                return;
-            }
             int y = row * 4, height = Math.Min(rows * 4, mip.Height - y), rowBytes = mip.Width * 4;
-            TextureNative.EncodeMip(pixels.Slice(y * rowBytes, height * rowBytes), mip.Width, height, options,
-                data.AsSpan(mip.Offset + row * mip.RowPitch, rows * mip.RowPitch));
+            int encodedLength = TextureLayout.SurfaceSize(mip.Width, height, options.Format);
+            EncodeRows(pixels.Slice(y * rowBytes, height * rowBytes), mip.Width, height, options,
+                data.AsSpan(mip.Offset + row * mip.RowPitch, encodedLength));
         });
         return new(image.Width, image.Height, options.Format, count, data);
+    }
+
+    internal static void EncodeRows(ReadOnlySpan<byte> pixels, int width, int height, TextureEncodingOptions options, Span<byte> output)
+    {
+        if (PixelCodec.Supports(options.Format))
+            PixelCodec.Encode(pixels, options.Format, output);
+        else
+            TextureNative.EncodeMip(pixels, width, height, options, output);
     }
 
     private readonly record struct EncodeStrip(int Level, int Row, int Rows);

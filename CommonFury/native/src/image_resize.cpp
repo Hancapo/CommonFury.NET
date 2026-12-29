@@ -21,7 +21,9 @@ int CFTEX_CALL cftex_image_resize(const uint8_t* rgba, size_t length, int width,
             result.data(), new_width, new_height, new_width * 4,
             STBIR_RGBA, srgb ? STBIR_TYPE_UINT8_SRGB : STBIR_TYPE_UINT8);
         const auto selected_filter = static_cast<stbir_filter>(filter + 1);
-        stbir_set_filters(&resize, selected_filter, selected_filter);
+        // Non-interpolating kernels would blend adjacent samples even at unit scale.
+        stbir_set_filters(&resize, width == new_width ? STBIR_FILTER_POINT_SAMPLE : selected_filter,
+            height == new_height ? STBIR_FILTER_POINT_SAMPLE : selected_filter);
         if (!stbir_resize_extended(&resize)) throw std::runtime_error("Image resize failed.");
         return result;
     });

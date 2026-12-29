@@ -61,14 +61,16 @@ public static partial class TextureProcessing
         return TextureCodec.Encode(image.Resize(width, height, resizeOptions), options);
     }
 
-    /// <summary>Regenerates lower mips from the decoded base image, keeping the mip 0 bytes and the format.</summary>
-    /// <remarks>Generated pixels use the format's linear/sRGB interpretation. A null <paramref name="bc1Alpha"/> is inferred from mip 0.</remarks>
+    /// <summary>Regenerates lower mips of a 2D image or volume from mip 0, keeping its exact bytes, format and shape.</summary>
+    /// <remarks>Volumes filter all three axes. Each level starts from the decoded RGBA8 base, using the format's
+    /// linear/sRGB interpretation. A null <paramref name="bc1Alpha"/> is inferred across all base slices.</remarks>
     public static TextureSurface GenerateMipmaps(TextureSurface surface, int minimumMipDimension = 1,
         ImageFilter filter = ImageFilter.Mitchell, float quality = 1, Bc1AlphaMode? bc1Alpha = null)
     {
         ArgumentNullException.ThrowIfNull(surface);
-        int count = TextureLayout.CalculateMipCount(surface.Width, surface.Height, minimumMipDimension);
-        RequireSingleImage(surface);
+        int count = TextureLayout.CalculateMipCount(surface.Width, surface.Height, surface.Shape, minimumMipDimension);
+        if (surface.Shape.LayerCount != 1)
+            throw new NotSupportedException("Mip generation requires a single 2D texture or volume.");
         var options = new TextureEncodingOptions
         {
             Format = surface.Format,
@@ -83,7 +85,9 @@ public static partial class TextureProcessing
             return surface;
         ReadOnlyMemory<byte> baseMip = surface.Data.Slice(surface.Mips[0].Offset, surface.Mips[0].Length);
         if (count == 1)
-            return new(surface.Width, surface.Height, surface.Format, 1, baseMip);
+            return new(surface.Width, surface.Height, surface.Format, 1, baseMip, surface.Shape);
+        if (surface.Shape.Dimension == TextureDimension.Volume)
+            return GenerateVolumeMipmaps(surface, baseMip.Span, count, options, bc1Alpha is null);
         RgbaImage image = TextureCodec.Decode(surface);
         if (bc1Alpha is null)
             options = options with { Bc1Alpha = SourceBc1Alpha(surface.Format, image) };

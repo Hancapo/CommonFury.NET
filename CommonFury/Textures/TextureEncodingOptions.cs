@@ -14,6 +14,7 @@ public sealed record TextureEncodingOptions
     public bool GenerateMipmaps { get; init; } = true;
     public int MinimumMipDimension { get; init; } = 1;
     public ImageFilter MipFilter { get; init; } = ImageFilter.Mitchell;
+    internal ImageResizeOptions MipResizeOptions => new(MipFilter, TextureFormats.IsSrgb(Format) ? ImageColorSpace.Srgb : ImageColorSpace.Linear);
     public Bc1AlphaMode Bc1Alpha { get; init; } = Bc1AlphaMode.Opaque;
     /// <summary>Most threads one encode may use: -1 lets the shared thread pool decide, 1 encodes on the calling thread. The
     /// encoded bytes are the same for every value.</summary>
