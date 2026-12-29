@@ -4,4 +4,6 @@
   <Project Path="CommonFury.Native/CommonFury.Native.csproj" />
   <Project Path="CommonFury.Miniaudio/CommonFury.Miniaudio.csproj" />
   <Project Path="CommonFury.Miniaudio.Tests/CommonFury.Miniaudio.Tests.csproj" />
+  <Project Path="CommonFury.HashCollider/CommonFury.HashCollider.csproj" />
+  <Project Path="CommonFury.HashCollider.Tests/CommonFury.HashCollider.Tests.csproj" />
 </Solution>
