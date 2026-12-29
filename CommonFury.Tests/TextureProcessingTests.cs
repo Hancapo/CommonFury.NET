@@ -43,6 +43,90 @@ public sealed class TextureProcessingTests
 
         var cube = new TextureSurface(4, 4, TextureFormat.R8G8B8A8Unorm, 1, new byte[4 * 4 * 4 * 6], new TextureShape(TextureDimension.Cube));
         Assert.Throws<NotSupportedException>(() => TextureProcessing.Resize(cube, 2, 2));
+        Assert.Throws<NotSupportedException>(() => TextureProcessing.GenerateMipmaps(cube));
+    }
+
+    [Fact]
+    public void VolumeMipsFilterAllThreeAxesAndKeepTheBase()
+    {
+        byte[] pixels = [0, 4, 8, 12, 16, 20, 24, 28, 80, 84, 88, 92, 96, 100, 104, 108];
+        var shape = new TextureShape(TextureDimension.Volume, 4);
+        var source = new TextureSurface(2, 2, TextureFormat.R8Unorm, 1, pixels, shape);
+        var result = TextureProcessing.GenerateMipmaps(source, filter: ImageFilter.Box);
+        Assert.Equal(shape, result.Shape);
+        Assert.Equal(source.Format, result.Format);
+        Assert.Equal([4, 2, 1], result.Subresources.Select(p => p.Depth));
+        Assert.Equal(pixels, result.Data[..pixels.Length].ToArray());
+        Assert.Equal([14, 94, 54], result.Data[pixels.Length..].ToArray());
+        var partial = TextureProcessing.GenerateMipmaps(source, minimumMipDimension: 2, filter: ImageFilter.Box);
+        Assert.Equal(result.Data[..^1].ToArray(), partial.Data.ToArray());
+        var trimmed = TextureProcessing.GenerateMipmaps(result, minimumMipDimension: 4);
+        Assert.Equal(shape, trimmed.Shape);
+        Assert.Equal(pixels, trimmed.Data.ToArray());
+        Assert.Same(source, TextureProcessing.GenerateMipmaps(source, minimumMipDimension: 4));
+    }
+
+    [Theory]
+    [InlineData(ImageFilter.Mitchell)]
+    [InlineData(ImageFilter.CubicBSpline)]
+    [InlineData(ImageFilter.Point)]
+    public void IdenticalDepthSlicesMatchIndependentPlanarMips(ImageFilter filter)
+    {
+        byte[] plane = new byte[9 * 5];
+        plane.AsSpan(0, 18).Fill(255);
+        var planar = new TextureSurface(9, 5, TextureFormat.R8Unorm, 1, plane);
+        var reference = TextureProcessing.GenerateMipmaps(planar, filter: filter);
+        foreach (int depth in new[] { 1, 5 })
+        {
+            var shape = new TextureShape(TextureDimension.Volume, depth);
+            byte[] pixels = new byte[TextureLayout.DataSize(9, 5, planar.Format, 2, shape)];
+            for (int z = 0; z < depth; z++)
+                plane.CopyTo(pixels, z * plane.Length);
+            var volume = new TextureSurface(9, 5, planar.Format, 2, pixels, shape);
+            var rebuilt = TextureProcessing.GenerateMipmaps(volume, filter: filter);
+            Assert.Equal(shape, rebuilt.Shape);
+            Assert.Equal(reference.MipCount, rebuilt.MipCount);
+            foreach (var part in rebuilt.Subresources)
+                for (int z = 0; z < part.Depth; z++)
+                    Assert.Equal(reference.GetEncodedSlice(part.MipLevel).ToArray(), rebuilt.GetEncodedSlice(part.MipLevel, depthSlice: z).ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(TextureFormat.R8G8B8A8Unorm, 128)]
+    [InlineData(TextureFormat.R8G8B8A8UnormSrgb, 188)]
+    public void DepthOnlyFilteringUsesTheFormatsColorSpace(TextureFormat format, byte expected)
+    {
+        byte[] pixels = [0, 0, 0, 255, 255, 255, 255, 255];
+        var volume = new TextureSurface(1, 1, format, 1, pixels, new TextureShape(TextureDimension.Volume, 2));
+        var result = TextureProcessing.GenerateMipmaps(volume, filter: ImageFilter.Box);
+        Assert.Equal([expected, expected, expected, 255], result.GetEncodedSlice(1).ToArray());
+    }
+
+    [Fact]
+    public void DecodeOnlyVolumesCanKeepTheirBaseWithoutAnEncoder()
+    {
+        var shape = new TextureShape(TextureDimension.Volume, 2);
+        var source = new TextureSurface(4, 4, TextureFormat.BC6HUf16, 2, new byte[48], shape);
+        var trimmed = TextureProcessing.GenerateMipmaps(source, minimumMipDimension: 4);
+        Assert.Equal(shape, trimmed.Shape);
+        Assert.Equal(32, trimmed.Data.Length);
+        Assert.Throws<NotSupportedException>(() => TextureProcessing.GenerateMipmaps(source));
+    }
+
+    [Fact]
+    public void VolumeBc1DetectsCutoutsBeyondTheFirstSlice()
+    {
+        // First block is opaque black. All other blocks use the transparent index.
+        byte[] blocks = new byte[4 * 8];
+        for (int i = 1; i < 4; i++)
+            blocks.AsSpan(i * 8 + 4, 4).Fill(255);
+        var volume = new TextureSurface(4, 4, TextureFormat.BC1Unorm, 1, blocks, new TextureShape(TextureDimension.Volume, 4));
+        var inferred = TextureProcessing.GenerateMipmaps(volume, filter: ImageFilter.Box);
+        Assert.Equal(blocks, inferred.Data[..blocks.Length].ToArray());
+        Assert.True(TextureCodec.Decode(inferred, 1, depthSlice: 1).HasTransparency);
+        var opaque = TextureProcessing.GenerateMipmaps(volume, filter: ImageFilter.Box, bc1Alpha: Bc1AlphaMode.Opaque);
+        Assert.False(TextureCodec.Decode(opaque, 1, depthSlice: 1).HasTransparency);
     }
 
     [Fact]
