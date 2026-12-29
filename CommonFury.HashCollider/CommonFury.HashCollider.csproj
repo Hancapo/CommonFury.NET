@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>DirectCompute searches for JOAAT and MurmurHash3 asset names on Windows.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RootNamespace>CommonFury.Hashing</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Include="../CommonFury/CommonFury.csproj" />
+    <PackageReference Include="Vortice.Direct3D12" Version="3.8.3" />
+    <PackageReference Include="Microsoft.Direct3D.DXC" Version="1.9.2609.5" PrivateAssets="all" GeneratePathProperty="true" ExcludeAssets="all" />
+    <Kernel Include="Clear;Build;Join;Scan;Murmur" />
+  </ItemGroup>
+  <Target Name="CheckShaderPack" BeforeTargets="Pack" Condition="'$(OS)' != 'Windows_NT'">
+    <Error Text="Pack CommonFury.HashCollider on Windows to include the compiled shaders." />
+  </Target>
+  <Target Name="IncludeKernels" BeforeTargets="AssignTargetPaths" Condition="'$(OS)' == 'Windows_NT'">
+    <PropertyGroup>
+      <Dxc>$(PkgMicrosoft_Direct3D_DXC)/build/native/bin/x64/dxc.exe</Dxc>
+    </PropertyGroup>
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)%(Kernel.Identity).dxil" LogicalName="%(Kernel.Identity).dxil" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CompileKernels" BeforeTargets="PrepareResourceNames" DependsOnTargets="IncludeKernels"
+          Condition="'$(OS)' == 'Windows_NT'" Inputs="Collider.hlsl;$(Dxc);$(MSBuildProjectFullPath)" Outputs="@(Kernel->'$(IntermediateOutputPath)%(Identity).dxil')">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Exec Command="&quot;$(Dxc)&quot; -O3 -WX -T cs_6_0 -E %(Kernel.Identity) -Fo &quot;$(IntermediateOutputPath)%(Kernel.Identity).dxil&quot; Collider.hlsl" />
+  </Target>
+</Project>

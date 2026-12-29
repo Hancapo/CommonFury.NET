@@ -19,7 +19,7 @@ malformed data fails with `InvalidDataException` or a diagnostic.
 |---|---|---|
 | `CommonFury` | Validation results: `Diagnostic`, `ValidationReport`, `ValidationException` and their severity, scope and purpose enums | |
 | `CommonFury.Binary` | Bounded span readers and writers (`BinarySpanReader`/`Writer`), `BinaryStreamWriter`, primitive arrays (`BinaryArrays`), LSB- and MSB-first bit readers and writers, `BitField32`, range and alignment checks (`BinaryLayout`) | byte order |
-| `CommonFury.Hashing` | Jenkins one-at-a-time and lookup3 (`Jenkins`), name hashes with optional spellings (`Hash32`, `PartialHash32`, `HashText`, `HashResolver`), `ElfHash`, FNV-1 (`Fnv1`), CRC-32, Adler-32 and Fletcher-32 (`Checksums`), `XxHash64` | |
+| `CommonFury.Hashing` | Jenkins one-at-a-time and lookup3 (`Jenkins`), name hashes with optional spellings (`Hash32`, `PartialHash32`, `HashText`, `HashResolver`), `ElfHash`, FNV-1 (`Fnv1`), CRC-32, Adler-32 and Fletcher-32 (`Checksums`), `XxHash64`, `MurmurHash3.Hash64` (low lane of x64_128) | |
 | `CommonFury.Compression` | Raw DEFLATE compression and decompression (`RawDeflate`, with optional output reuse through `CompressionCache`); Zstandard decompression from spans or streams, with dictionaries and content checksums (`Zstandard`, `ZstandardDictionary`, `ZstandardFrameHeader`); LZX decompression of XMemCompress streams, including E8 call translation (`XMemCompress`); LZ4 block decompression (`Lz4`). There are no Zstandard, LZX or LZ4 encoders | output size limit; zero-history window when the format needs it; Zstandard dictionary; decoded size for LZ4 |
 | `CommonFury.IO` | Atomic file writes (`AtomicFile`), logical asset and device paths (`AssetPaths`, `VirtualPaths`), asset names (`AssetNames`), deterministic directory walks (`FileTree`) | |
 | `CommonFury.Archives` | Positional random-access reads (`ByteSource`, `StreamByteSource`, `FileByteSource`), range streams (`ByteSliceStream`), an LRU of open archives (`ArchiveHandleCache<T>`) | archive open and size callbacks |
@@ -56,6 +56,41 @@ C++ tools and copies it to the output of every project that references CommonFur
 so other platforms build with `BuildNativeTextures=false` and have no block-compressed coding, image I/O or resizing until the
 native build is ported. See
 [CommonFury/native/THIRD_PARTY.md](CommonFury/native/THIRD_PARTY.md) for sources and licenses.
+
+## DirectCompute name searches
+
+Reference the optional `CommonFury.HashCollider` project for GPU searches. It uses a D3D12 compute queue on Windows
+with Shader Model 6.0. Build on Windows to embed the compiled shaders. DXC is only needed at build time.
+`ColliderAlgorithm.Murmur64` also requires 64-bit integer shader operations. Adapter indices use DXGI high-performance
+order, skipping software adapters and devices without D3D12. Use a separate instance per concurrent search.
+
+```csharp
+using CommonFury.Hashing;
+
+using var collider = new HashCollider(ColliderAlgorithm.Joaat);
+var query = new HashQuery
+{
+    Targets = [Jenkins.Hash("panel_blue_07")],
+    Mask = "panel_?w_?d?d",
+    Dictionaries = [["red", "blue"]],
+    MaxLength = 16
+};
+await foreach (var match in collider.SearchAsync(query, cancellationToken))
+    Console.WriteLine($"{match.Hash:X8}  {match.Name}");
+```
+
+- Supply one list of complete names without a mask to scan a catalog. A mask can reuse one dictionary for
+  all `?w` positions or take one list per position. Use `?l`, `?u`, `?d`, `?h`, `?a`, `?1` or `??` for lowercase,
+  uppercase, digits, lowercase hex, identifier characters, a custom ASCII alphabet or a literal question mark.
+- With neither a mask nor a dictionary, the search enumerates the alphabet by increasing length. Limits count
+  UTF-8 bytes of the whole name, including prefix and suffix. `MaxResults` caps distinct matches across all targets.
+  Large searches can be expensive. Pass a cancellation token and optionally an `IProgress<HashProgress>` for
+  per-mask or per-batch updates. Searches stop at a batch boundary or between results.
+- Set `PatternRounds` with one list of related examples to try learned prefixes, suffixes and adjacent numbers.
+  Later rounds extend only matches with one spelling so far. `PatternBudget` bounds generation per round.
+- Names are literal UTF-8 with ASCII A-Z folded for JOAAT or invariant lowercase for Murmur64, unless
+  `CaseSensitive` is set. Unlike `Jenkins.Hash`, the collider preserves slashes and quotes. The CPU verifies
+  each returned candidate. A matching name may be an alias. Searches never modify the supplied lists or `HashResolver`.
 
 ## Audio decoder
 
