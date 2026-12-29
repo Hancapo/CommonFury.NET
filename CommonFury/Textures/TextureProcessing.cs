@@ -2,7 +2,7 @@ using CommonFury.Numerics;
 
 namespace CommonFury.Textures;
 
-/// <summary>Pixel operations on encoded surfaces, through RGBA8; the source is never modified and no container is written.</summary>
+/// <summary>Pixel operations on encoded surfaces. The source is never modified and no container is written.</summary>
 /// <remarks>A result may reference the source's payload, as <see cref="TextureSurface"/> does.</remarks>
 public static partial class TextureProcessing
 {
@@ -62,7 +62,8 @@ public static partial class TextureProcessing
     }
 
     /// <summary>Regenerates lower mips of a 2D image or volume from mip 0, keeping its exact bytes, format and shape.</summary>
-    /// <remarks>Volumes filter all three axes. Each level starts from the decoded RGBA8 base, using the format's
+    /// <remarks>Each level filters mip 0 along all spatial axes. Uncompressed floating-point formats use linear
+    /// float32 channels until the final write to the original format. Other formats use RGBA8 and the format's
     /// linear/sRGB interpretation. A null <paramref name="bc1Alpha"/> is inferred across all base slices.</remarks>
     public static TextureSurface GenerateMipmaps(TextureSurface surface, int minimumMipDimension = 1,
         ImageFilter filter = ImageFilter.Mitchell, float quality = 1, Bc1AlphaMode? bc1Alpha = null)
@@ -86,8 +87,9 @@ public static partial class TextureProcessing
         ReadOnlyMemory<byte> baseMip = surface.Data.Slice(surface.Mips[0].Offset, surface.Mips[0].Length);
         if (count == 1)
             return new(surface.Width, surface.Height, surface.Format, 1, baseMip, surface.Shape);
-        if (surface.Shape.Dimension == TextureDimension.Volume)
-            return GenerateVolumeMipmaps(surface, baseMip.Span, count, options, bc1Alpha is null);
+        int floatChannels = PixelCodec.FloatChannels(surface.Format);
+        if (surface.Shape.Dimension == TextureDimension.Volume || floatChannels != 0)
+            return GenerateFilteredMipmaps(surface, baseMip.Span, count, options, bc1Alpha is null, floatChannels);
         RgbaImage image = TextureCodec.Decode(surface);
         if (bc1Alpha is null)
             options = options with { Bc1Alpha = SourceBc1Alpha(surface.Format, image) };

@@ -68,7 +68,7 @@ owned_buffer copy_buffer(const void* data, size_t length) {
 
 uint32_t CFTEX_CALL cftex_version(void) noexcept {
     commonfury::texture::clear_error();
-    return 2;
+    return 3;
 }
 
 void CFTEX_CALL cftex_release_buffer(void* data) noexcept { std::free(data); }

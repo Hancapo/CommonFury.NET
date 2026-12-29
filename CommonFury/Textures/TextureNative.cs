@@ -15,8 +15,8 @@ internal static unsafe partial class TextureNative
         if (versionChecked)
             return;
         uint version = CodecVersion();
-        if (version != 2)
-            throw new NotSupportedException($"Unsupported native texture codec ABI {version}; expected 2.");
+        if (version != 3)
+            throw new NotSupportedException($"Unsupported native texture codec ABI {version}; expected 3.");
         versionChecked = true;
     }
 
@@ -40,13 +40,14 @@ internal static unsafe partial class TextureNative
         }
     }
 
-    internal static byte[] ResizeImage(RgbaImage image, int width, int height, ImageResizeOptions options)
+    internal static byte[] ResizeImage(ReadOnlySpan<byte> pixels, int width, int height, int newWidth, int newHeight,
+        ImageResizeOptions options, int floatChannels = 0)
     {
         RequireVersion();
-        fixed (byte* input = image.Pixels)
+        fixed (byte* input = pixels)
         {
-            int status = ImageResize(input, (nuint)image.Pixels.Length, image.Width, image.Height, width, height,
-                (int)options.Filter, options.ColorSpace == ImageColorSpace.Srgb ? 1 : 0, out NativeBuffer output);
+            int status = ImageResize(input, (nuint)pixels.Length, width, height, newWidth, newHeight,
+                (int)options.Filter, options.ColorSpace == ImageColorSpace.Srgb ? 1 : 0, floatChannels, out NativeBuffer output);
             return CopyAndRelease(output, status);
         }
     }
@@ -111,7 +112,8 @@ internal static unsafe partial class TextureNative
     [LibraryImport(Library, EntryPoint = "cftex_image_encode")]
     private static partial int ImageEncode(byte* data, nuint length, int width, int height, int format, int quality, out NativeBuffer output);
     [LibraryImport(Library, EntryPoint = "cftex_image_resize")]
-    private static partial int ImageResize(byte* data, nuint length, int width, int height, int newWidth, int newHeight, int filter, int srgb, out NativeBuffer output);
+    private static partial int ImageResize(byte* data, nuint length, int width, int height, int newWidth, int newHeight,
+        int filter, int srgb, int floatChannels, out NativeBuffer output);
     [LibraryImport(Library, EntryPoint = "cftex_encode_mip")]
     private static partial int EncodeNativeMip(byte* data, nuint length, int width, int height, uint format, int bc1Alpha, float quality, out NativeBuffer output);
     [LibraryImport(Library, EntryPoint = "cftex_decode_mip")]

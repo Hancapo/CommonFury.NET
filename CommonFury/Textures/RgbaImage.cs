@@ -15,6 +15,7 @@ public sealed class RgbaImage
     public int Height { get; }
     /// <summary>Row-major RGBA8, four bytes per pixel with no row padding.</summary>
     public ReadOnlySpan<byte> Pixels => pixels;
+    internal ReadOnlyMemory<byte> PixelMemory => pixels;
     public bool HasTransparency
     {
         get
@@ -101,6 +102,6 @@ public sealed class RgbaImage
             throw new ArgumentOutOfRangeException(nameof(width), "Resized image exceeds the supported allocation limit.");
         if (width == Width && height == Height)
             return this;
-        return FromOwned(width, height, TextureNative.ResizeImage(this, width, height, options));
+        return FromOwned(width, height, TextureNative.ResizeImage(pixels, Width, Height, width, height, options));
     }
 }

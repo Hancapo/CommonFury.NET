@@ -7,7 +7,7 @@ namespace CommonFury.Textures;
 /// <summary>Single managed conversion boundary for supported uncompressed DXGI storage and tightly packed RGBA8 pixels.
 /// Encoded storage is little-endian. Missing channels decode as zero, with alpha 255; single-channel formats other than
 /// A8 replicate into red, green and blue. Floating-point channels are clamped to 0..1 when decoded.</summary>
-public static class PixelCodec
+public static partial class PixelCodec
 {
     private static byte[]? elevenBitFloats, tenBitFloats;
 
@@ -55,7 +55,7 @@ public static class PixelCodec
                 for (int pixel = 0, offset = 0; pixel < rgba.Length; pixel += 4, offset += stride)
                 {
                     ReadOnlySpan<byte> color = rgba.Slice(pixel, 4);
-                    BinaryPrimitives.WriteUInt32LittleEndian(destination[offset..], PackUnsignedFloat(color[0] / 255f, 6) | PackUnsignedFloat(color[1] / 255f, 6) << 11 | PackUnsignedFloat(color[2] / 255f, 5) << 22);
+                    BinaryPrimitives.WriteUInt32LittleEndian(destination[offset..], PackR11G11B10(color[0] / 255f, color[1] / 255f, color[2] / 255f));
                 }
                 break;
             case TextureFormat.R8Unorm:
