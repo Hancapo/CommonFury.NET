@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using CommonFury.Numerics;
 
 namespace CommonFury.Textures;
@@ -25,6 +27,16 @@ internal static partial class BcCodec
                 else
                     DecodeClassic(block, tile[..64], format);
 
+                if (!floatRgb && x + 4 <= width && y + 4 <= height)
+                {
+                    // Whole blocks have four rows of a fixed 16 bytes, which needs no general copy.
+                    int offset = (y * width + x) * 4, pitch = width * 4;
+                    Vector128.Create<byte>(tile[..16]).CopyTo(output[offset..]);
+                    Vector128.Create<byte>(tile[16..32]).CopyTo(output[(offset + pitch)..]);
+                    Vector128.Create<byte>(tile[32..48]).CopyTo(output[(offset + 2 * pitch)..]);
+                    Vector128.Create<byte>(tile[48..64]).CopyTo(output[(offset + 3 * pitch)..]);
+                    continue;
+                }
                 int count = Math.Min(4, width - x) * stride;
                 for (int row = 0; row < 4 && y + row < height; row++)
                     tile.Slice(row * 4 * stride, count).CopyTo(output[(((y + row) * width + x) * stride)..]);
@@ -95,34 +107,45 @@ internal static partial class BcCodec
         Span<byte> palette = stackalloc byte[16];
         ColorPalette(a, b, format == TextureFormat.BC1Unorm && a <= b, palette);
         uint indices = BinaryPrimitives.ReadUInt32LittleEndian(color[4..]);
-        for (int i = 0; i < 16; i++, indices >>= 2)
-        {
-            palette.Slice((int)(indices & 3) * 4, 4).CopyTo(tile[(i * 4)..]);
-            if (format == TextureFormat.BC2Unorm)
+        var colors = MemoryMarshal.Cast<byte, uint>(palette);
+        var pixels = MemoryMarshal.Cast<byte, uint>(tile[..64]);
+        for (int i = 0; i < pixels.Length; i++, indices >>= 2)
+            pixels[i] = colors[(int)(indices & 3)];
+        if (format == TextureFormat.BC2Unorm)
+            for (int i = 0; i < 16; i++)
                 tile[i * 4 + 3] = (byte)(((block[i / 2] >> ((i & 1) * 4)) & 15) * 17);
-        }
         if (format == TextureFormat.BC3Unorm)
             DecodeChannel(block, tile[3..], false);
     }
 
     private static void ColorPalette(int a, int b, bool transparent, Span<byte> palette)
     {
-        // Keep the 565 divisors constant for each channel.
-        Fill(a >> 11, b >> 11, 31, transparent, palette);
-        Fill(a >> 5, b >> 5, 63, transparent, palette[1..]);
-        Fill(a, b, 31, transparent, palette[2..]);
+        Fill(a >> 11, b >> 11, 31, transparent ? Halves5 : Thirds5, transparent, palette);
+        Fill(a >> 5, b >> 5, 63, transparent ? Halves6 : Thirds6, transparent, palette[1..]);
+        Fill(a, b, 31, transparent ? Halves5 : Thirds5, transparent, palette[2..]);
         palette[3] = palette[7] = palette[11] = 255;
         palette[15] = transparent ? (byte)0 : (byte)255;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static void Fill(int a, int b, uint max, bool transparent, Span<byte> channel)
+        static void Fill(int a, int b, int max, byte[] steps, bool transparent, Span<byte> channel)
         {
-            uint x = (uint)a & max, y = (uint)b & max;
-            channel[0] = PixelMath.Expand(x, max);
-            channel[4] = PixelMath.Expand(y, max);
-            channel[8] = transparent ? PixelMath.Expand(x + y, 2 * max) : PixelMath.Expand(2 * x + y, 3 * max);
-            channel[12] = transparent ? (byte)0 : PixelMath.Expand(x + 2 * y, 3 * max);
+            int x = a & max, y = b & max;
+            channel[12] = transparent ? (byte)0 : steps[x + 2 * y];
+            channel[8] = transparent ? steps[x + y] : steps[2 * x + y];
+            channel[4] = transparent ? steps[2 * y] : steps[3 * y];
+            channel[0] = transparent ? steps[2 * x] : steps[3 * x];
         }
+    }
+
+    // Every value a palette can hold, in halves or thirds of a 5 or 6-bit level.
+    private static readonly byte[] Halves5 = Steps(2 * 31), Halves6 = Steps(2 * 63), Thirds5 = Steps(3 * 31), Thirds6 = Steps(3 * 63);
+
+    private static byte[] Steps(uint max)
+    {
+        var steps = new byte[max + 1];
+        for (uint i = 0; i <= max; i++)
+            steps[i] = PixelMath.Expand(i, max);
+        return steps;
     }
 
     private static void ChannelPalette(byte a, byte b, bool precise, Span<byte> palette)
