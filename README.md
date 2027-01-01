@@ -6,8 +6,7 @@ A .NET 11 library of building blocks for 3D and 2D asset work, including binary 
 collision hierarchies, textures (DDS, DXGI pixel formats, BC1–BC7 encoding and decoding, ASTC decoding, block-linear layouts),
 vertex data, skinning, animation sequences, height maps and PCM audio, plus readers and writers for RAGE formats such as PSO, RBF
 and data XML.
-The library supports Native AOT. Image file I/O, resizing and BC1–BC7 coding use a bundled native codec.
-ASTC decoding and block-linear layouts are managed.
+The core library is managed and supports Native AOT. It has no native codec or third-party package dependencies.
 
 Nothing here is tied to a particular game. Where formats vary between uses (pointer widths, name tables, limits, codecs, memory
 layouts), the caller passes the choice in. Readers treat input as untrusted: sizes are checked, decompression is capped and
@@ -47,15 +46,18 @@ Each namespace with diagnostics has its own stable codes (`PsoDiagnosticCodes`, 
 DEFLATE, DDS, pixel and BC1 conversion, RBF and PSO validation and rewriting, height maps, vertex elements and BVH building. See
 [CommonFury.Native/README.md](CommonFury.Native/README.md) for the exports and what stays .NET-only.
 
-## Native texture codec
+## Textures
 
-`RgbaImage` and the block-compressed paths of `TextureCodec` call `commonfury_texture.dll`, an internal native library built from
-[CommonFury/native](CommonFury/native) (rgbcx, DirectXTex BC6H and bc7e encoders, bcdec decoder, stb image I/O and resizing). Its C ABI is
-private to CommonFury and versioned with it. On Windows x64 the CommonFury project builds it with CMake and the Visual Studio
-C++ tools and copies it to the output of every project that references CommonFury. The CMake project supports only MSVC on x64,
-so other platforms build with `BuildNativeTextures=false` and have no block-compressed coding, image I/O or resizing until the
-native build is ported. See
-[CommonFury/native/THIRD_PARTY.md](CommonFury/native/THIRD_PARTY.md) for sources and licenses.
+`RgbaImage` reads and writes PNG, JPEG, BMP and TGA in managed code. JPEG input supports 8-bit baseline and
+progressive Huffman scans. JPEG output is baseline 4:4:4 and discards alpha. PNG, BMP and TGA output preserves RGBA8.
+Resizing uses separable filters with linear alpha and optional sRGB conversion. HDR mip generation uses float32.
+
+`TextureCodec` decodes every BC6H and BC7 mode. The encoder fits color endpoints and indices per block.
+BC6H uses single-subset modes 11–14. BC7 uses modes 3, 5, 6 and 7. Quality sets search effort for LDR blocks.
+Encoding is lossy and compressed bytes can differ between encoder versions. To keep an encoded base mip unchanged,
+use `TextureProcessing.GenerateMipmaps`.
+
+The [texture notices](CommonFury/Textures/LICENSES) cover bcdec and stb material used in the codecs.
 
 ## DirectCompute name searches
 
@@ -103,7 +105,8 @@ platforms.
 ## Build and test
 
 Use the stable .NET 11 SDK (11.0.101 or later in the 11.0 series). The solution targets `net11.0` with C# 15.
-On Windows x64, install the Visual Studio 2022 C++ tools and CMake for the native codecs.
+Building the core project requires only the SDK. The full solution includes the optional Miniaudio adapter,
+which needs the Visual Studio 2022 C++ tools and CMake on Windows x64.
 
 ```
 dotnet build CommonFury.slnx

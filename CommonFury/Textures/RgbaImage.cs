@@ -54,7 +54,7 @@ public sealed class RgbaImage
         return pixels.ToArray();
     }
 
-    /// <summary>Decodes PNG, JPEG, BMP or TGA to RGBA8 without color-profile conversion. <paramref name="maximumBytes"/> limits
+    /// <summary>Decodes PNG, 8-bit Huffman JPEG, uncompressed or bitfield BMP, or TGA to RGBA8 without color-profile conversion. <paramref name="maximumBytes"/> limits
     /// both the input and the decoded pixels.</summary>
     /// <exception cref="InvalidDataException">The input exceeds the limit or is not a readable image.</exception>
     public static RgbaImage Read(ReadOnlySpan<byte> encoded, int maximumBytes = DefaultMaximumBytes)
@@ -62,7 +62,7 @@ public sealed class RgbaImage
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBytes);
         if (encoded.Length > maximumBytes)
             throw new InvalidDataException("Encoded image exceeds the configured byte limit.");
-        return TextureNative.ReadImage(encoded, maximumBytes);
+        return ImageCodec.Read(encoded, maximumBytes);
     }
 
     /// <inheritdoc cref="Read(ReadOnlySpan{byte}, int)"/>
@@ -85,7 +85,7 @@ public sealed class RgbaImage
             throw new ArgumentOutOfRangeException(nameof(format));
         if (quality is < 1 or > 100)
             throw new ArgumentOutOfRangeException(nameof(quality));
-        return TextureNative.WriteImage(this, format, quality);
+        return ImageCodec.Write(this, format, quality);
     }
 
     /// <summary>Replaces the file atomically where supported.</summary>
@@ -102,6 +102,6 @@ public sealed class RgbaImage
             throw new ArgumentOutOfRangeException(nameof(width), "Resized image exceeds the supported allocation limit.");
         if (width == Width && height == Height)
             return this;
-        return FromOwned(width, height, TextureNative.ResizeImage(pixels, Width, Height, width, height, options));
+        return FromOwned(width, height, ImageResampler.Resize(pixels, Width, Height, width, height, options));
     }
 }

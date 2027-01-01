@@ -77,7 +77,6 @@ internal static unsafe partial class Exports
     {
         try
         {
-            TextureLibrary.EnsureLoaded();
             int w = checked((int)width), h = checked((int)height);
             Span<byte> output = Abi.Output(destination, destinationLength);
             if (output.Length != TextureLayout.SurfaceSize(w, h, TextureFormat.BC1Unorm))
@@ -102,7 +101,6 @@ internal static unsafe partial class Exports
         {
             Abi.RequireOutput(rgba);
             *rgba = default;
-            TextureLibrary.EnsureLoaded();
             var surface = new TextureSurface(checked((int)width), checked((int)height), TextureFormat.BC1Unorm, 1, Abi.Input(blocks, length).ToArray());
             *rgba = Abi.Copy(TextureCodec.Decode(surface).Pixels);
             return Abi.Success();

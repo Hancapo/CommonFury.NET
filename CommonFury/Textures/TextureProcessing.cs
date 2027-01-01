@@ -76,7 +76,7 @@ public static partial class TextureProcessing
             TextureCodec.FloatByteCount(width, height, channels);
             var pixels = TextureCodec.DecodeFloat(surface, channels);
             if (surface.Width != width || surface.Height != height)
-                pixels = TextureNative.ResizeImage(pixels.Span, surface.Width, surface.Height, width, height, resizeOptions, channels);
+                pixels = ImageResampler.Resize(pixels.Span, surface.Width, surface.Height, width, height, resizeOptions, channels);
             int levels = options.GenerateMipmaps ? TextureLayout.CalculateMipCount(width, height, options.MinimumMipDimension) : 1;
             return TextureCodec.EncodeFloatChain(pixels, width, height, options, TextureLayout.CreateMips(width, height, options.Format, levels));
         }

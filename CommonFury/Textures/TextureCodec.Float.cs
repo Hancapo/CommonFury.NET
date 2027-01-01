@@ -32,10 +32,16 @@ public static partial class TextureCodec
         var mip = surface.GetSubresource(level, array, face).Mip;
         var encoded = surface.GetEncodedSlice(level, array, face, z);
         int channels = PixelCodec.FloatChannels(surface.Format);
-        FloatByteCount(mip.Width, mip.Height, channels);
-        ReadOnlyMemory<byte> pixels = TextureFormats.IsBc6H(surface.Format)
-            ? TextureNative.DecodeMip(encoded.Span, mip.Width, mip.Height, surface.Format, floatRgb: true)
-            : PixelCodec.DecodeFloat(encoded, surface.Format);
+        int length = FloatByteCount(mip.Width, mip.Height, channels);
+        ReadOnlyMemory<byte> pixels;
+        if (TextureFormats.IsBc6H(surface.Format))
+        {
+            var rgb = new byte[length];
+            BcCodec.Decode(encoded.Span, mip.Width, mip.Height, surface.Format, rgb, floatRgb: true);
+            pixels = rgb;
+        }
+        else
+            pixels = PixelCodec.DecodeFloat(encoded, surface.Format);
         if (channels == targetChannels)
             return pixels;
 
@@ -65,14 +71,14 @@ public static partial class TextureCodec
         int step = RowsPerStrip(width, options.Format);
         if (blockRows <= step || options.MaxDegreeOfParallelism == 1)
         {
-            TextureNative.EncodeMip(pixels.Span, width, height, options, output.Span);
+            BcCodec.EncodeMip(pixels.Span, width, height, options, output.Span);
             return;
         }
         For(0, (blockRows + step - 1) / step, new ParallelOptions { MaxDegreeOfParallelism = options.MaxDegreeOfParallelism }, index =>
         {
             int row = index * step, rows = Math.Min(step, blockRows - row);
             int y = row * 4, h = Math.Min(rows * 4, height - y), stride = width * 3 * sizeof(float);
-            TextureNative.EncodeMip(pixels.Span.Slice(y * stride, h * stride), width, h, options, output.Span.Slice(row * pitch, rows * pitch));
+            BcCodec.EncodeMip(pixels.Span.Slice(y * stride, h * stride), width, h, options, output.Span.Slice(row * pitch, rows * pitch));
         });
     }
 
@@ -90,7 +96,7 @@ public static partial class TextureCodec
         {
             var mip = layout[level];
             ReadOnlyMemory<byte> plane = level == 0 ? pixels
-                : TextureNative.ResizeImage(pixels.Span, width, height, mip.Width, mip.Height, resize, channels);
+                : ImageResampler.Resize(pixels.Span, width, height, mip.Width, mip.Height, resize, channels);
             EncodeFloat(plane, mip.Width, mip.Height, options, data.AsMemory(mip.Offset, mip.Length));
         }
         return new(width, height, options.Format, layout.Length, data);
