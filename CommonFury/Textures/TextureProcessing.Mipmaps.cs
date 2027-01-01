@@ -64,9 +64,9 @@ public static partial class TextureProcessing
                 ? slices[z].Span : ResizePlane(slices[z]);
             plane.CopyTo(planes.AsSpan(z * sliceBytes, sliceBytes));
         }
-        return TextureNative.ResizeImage(planes, columns, slices.Length, columns, part.Depth, resize, floatChannels);
+        return ImageResampler.Resize(planes, columns, slices.Length, columns, part.Depth, resize, floatChannels);
 
         byte[] ResizePlane(ReadOnlyMemory<byte> plane) =>
-            TextureNative.ResizeImage(plane.Span, surface.Width, surface.Height, mip.Width, mip.Height, resize, floatChannels);
+            ImageResampler.Resize(plane.Span, surface.Width, surface.Height, mip.Width, mip.Height, resize, floatChannels);
     }
 }

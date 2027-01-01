@@ -9,9 +9,8 @@ dotnet publish CommonFury.Native/CommonFury.Native.csproj -c Release -r win-x64 
 python CommonFury.Native/tests/test_native.py
 ```
 
-Ship `commonfury_native.dll`, the header, and `commonfury_texture.dll` with the `licenses` folder next to it: the BC1 exports load
-that internal texture codec from the directory of `commonfury_native.dll`. The `.pdb` and `.xml` files are only for debugging and
-IntelliSense.
+Ship `commonfury_native.dll`, the header and the included texture license notices. BC1 is built into the DLL.
+The `.pdb` and `.xml` files are only for debugging and IntelliSense.
 Publishing needs the MSVC linker. From Git Bash, put `C:\Program Files (x86)\Microsoft Visual Studio\Installer` on `PATH`
 so the build can find `vswhere.exe`.
 
@@ -36,8 +35,7 @@ and DLC tokens. Zstandard, XXH64, ASTC decoding and block-linear layouts are not
 
 ## Size
 
-The .NET 11 Release build for Windows x64 produces a 1,861,120-byte `commonfury_native.dll` with the project defaults.
-The separate `commonfury_texture.dll` is 2,173,440 bytes.
+The .NET 11 Release build for Windows x64 includes the managed BC1 codec and is about 1.8 MiB.
 
 The following measurements used .NET 10 on Windows x64. Each row adds to the previous settings.
 
@@ -50,8 +48,6 @@ The following measurements used .NET 10 on Windows x64. Each row adds to the pre
 | + `StackTraceSupport=false` (**project default**) | **1,722,368** |
 | + `UseSystemResourceKeys` (not used: framework error text becomes resource keys) | 1,704,960 |
 | + `IlcDisableReflection` (not used: unsupported, no gain) | 1,704,960 |
-
-The rows above predate the shared texture codec. With that codec, the .NET 10 build measured 1,847,296 bytes.
 
 For reference, an empty .NET 10 Native AOT library with one export and the same settings measured 727,040 bytes.
 CommonFury's own compiled code is about 157 KB; the rest of the ~1 MB above the floor is framework code it uses

@@ -3,8 +3,8 @@ using System.Runtime.ExceptionServices;
 namespace CommonFury.Textures;
 
 /// <summary>Encodes RGBA8 images to texture formats with full mip chains, and decodes subresources back to RGBA8.</summary>
-/// <remarks>Block-compressed formats use the bundled native codec (Windows x64); uncompressed formats use
-/// <see cref="PixelCodec"/>. No container is read or written.</remarks>
+/// <remarks>BC6H uses single-subset modes 11–14 and BC7 uses modes 3, 5, 6 and 7 for encoding.
+/// Decoding accepts every mode. Uncompressed formats use <see cref="PixelCodec"/>.</remarks>
 public static partial class TextureCodec
 {
     public static bool CanEncode(TextureFormat format) => PixelCodec.Supports(format) || TextureFormats.IsBc6H(format) || format is
@@ -78,7 +78,7 @@ public static partial class TextureCodec
         if (PixelCodec.Supports(options.Format))
             PixelCodec.Encode(pixels, options.Format, output);
         else
-            TextureNative.EncodeMip(pixels, width, height, options, output);
+            BcCodec.EncodeMip(pixels, width, height, options, output);
     }
 
     private readonly record struct EncodeStrip(int Level, int Row, int Rows);
@@ -127,17 +127,14 @@ public static partial class TextureCodec
         int length = RgbaImage.ByteCount(mip.Width, mip.Height);
         if (length > RgbaImage.DefaultMaximumBytes)
             throw new InvalidDataException("Decoded image exceeds the supported allocation limit.");
-        ReadOnlySpan<byte> encoded = surface.GetEncodedSlice(mipLevel, arrayIndex, face, depthSlice).Span;
-        byte[] pixels;
+        var encoded = surface.GetEncodedSlice(mipLevel, arrayIndex, face, depthSlice);
+        var pixels = new byte[length];
         if (PixelCodec.Supports(surface.Format))
-        {
-            pixels = new byte[length];
-            PixelCodec.Decode(encoded, surface.Format, pixels);
-        }
+            PixelCodec.Decode(encoded.Span, surface.Format, pixels);
         else if ((long)mip.Width * mip.Height >= ParallelDecodePixels && encoded.Length == (long)mip.RowPitch * ((mip.Height + 3) / 4))
-            pixels = DecodeStrips(encoded, mip, surface.Format, length);
+            DecodeStrips(encoded, mip, surface.Format, pixels);
         else
-            pixels = TextureNative.DecodeMip(encoded, mip.Width, mip.Height, surface.Format);
+            BcCodec.Decode(encoded.Span, mip.Width, mip.Height, surface.Format, pixels);
         return RgbaImage.FromOwned(mip.Width, mip.Height, pixels);
     }
 
@@ -146,21 +143,15 @@ public static partial class TextureCodec
 
     // Block rows are contiguous and decode independently, so large block-compressed mips decode as strips of block
     // rows on the thread pool; each strip lands at its pixel rows, giving the same bytes as one serial decode.
-    private static unsafe byte[] DecodeStrips(ReadOnlySpan<byte> encoded, TextureMip mip, TextureFormat format, int length)
+    private static void DecodeStrips(ReadOnlyMemory<byte> encoded, TextureMip mip, TextureFormat format, byte[] pixels)
     {
-        var pixels = new byte[length];
         int blockRows = (mip.Height + 3) / 4, strips = (blockRows + StripBlockRows - 1) / StripBlockRows, rowBytes = mip.Width * 4;
-        fixed (byte* source = encoded)
+        For(0, strips, new ParallelOptions(), strip =>
         {
-            nint input = (nint)source;
-            For(0, strips, new ParallelOptions(), strip =>
-            {
-                int firstRow = strip * StripBlockRows, rows = Math.Min(StripBlockRows, blockRows - firstRow);
-                int y = firstRow * 4, height = Math.Min(rows * 4, mip.Height - y);
-                var slice = new ReadOnlySpan<byte>((byte*)input + (long)firstRow * mip.RowPitch, rows * mip.RowPitch);
-                TextureNative.DecodeMip(slice, mip.Width, height, format).CopyTo(pixels.AsSpan(y * rowBytes, height * rowBytes));
-            });
-        }
-        return pixels;
+            int firstRow = strip * StripBlockRows, rows = Math.Min(StripBlockRows, blockRows - firstRow);
+            int y = firstRow * 4, height = Math.Min(rows * 4, mip.Height - y);
+            var slice = encoded.Span.Slice(firstRow * mip.RowPitch, rows * mip.RowPitch);
+            BcCodec.Decode(slice, mip.Width, height, format, pixels.AsSpan(y * rowBytes, height * rowBytes));
+        });
     }
 }

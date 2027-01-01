@@ -6,6 +6,30 @@ namespace CommonFury.Tests;
 
 public sealed class TextureCodecTests
 {
+    // Digests from an independent block decoder. Rotate BC7 prefixes to exercise all eight modes equally.
+    [Theory]
+    [InlineData(TextureFormat.BC1Unorm, "950492253AEF691EF049B303B25B2A58CAA6DD3A41790625DC49F47248B28F92")]
+    [InlineData(TextureFormat.BC2Unorm, "89F5BBA623C020039B8F7EDCEEB7A206B7BC79825F282A2E565F69035D30A8CA")]
+    [InlineData(TextureFormat.BC3Unorm, "4A73DFB6D47C52864E903EBCD5F05764F2F7423EB71CE0AAB09B2A630EDDFA88")]
+    [InlineData(TextureFormat.BC4Unorm, "74AC65F4BEC162D8767CE0B42233A9DC39D0A99CB5060BCB11EF735BEFA4B48C")]
+    [InlineData(TextureFormat.BC5Unorm, "90C34701F79301D56C1B068CD9057EB82EEF1D63F7858B5641FC186314080B50")]
+    [InlineData(TextureFormat.BC6HUf16, "10ACA444A8473A16FB46AA6605245A7C888007874D07FF4211ACD71C8B78ABDA")]
+    [InlineData(TextureFormat.BC6HSf16, "583B687622931ABF415C186191E1082BD307DD58F02F9FD3296D4629985B3A9B")]
+    [InlineData(TextureFormat.BC7Unorm, "9E0E23D78498148CB3CA8AD756F3DF69DB17FACD73E8B1E3953C32CF39788A0D")]
+    public void DecodesSyntheticBlocksToReferencePixels(TextureFormat format, string expected)
+    {
+        var data = new byte[TextureLayout.SurfaceSize(256, 256, format)];
+        new Random((int)format).NextBytes(data);
+        if (format == TextureFormat.BC7Unorm)
+            for (int i = 0; i < 4096; i++)
+                data[16 * i] = (byte)((data[16 * i] | 1) << (i % 8));
+        var surface = new TextureSurface(256, 256, format, 1, data);
+        ReadOnlySpan<byte> pixels = TextureFormats.IsBc6H(format)
+            ? TextureProcessing.ConvertFormat(surface, TextureFormat.R32G32B32A32Float).Data.Span
+            : TextureCodec.Decode(surface).Pixels;
+        Assert.Equal(expected, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pixels)));
+    }
+
     public static TheoryData<TextureFormat, Bc1AlphaMode, float> ParallelCases()
     {
         var cases = new TheoryData<TextureFormat, Bc1AlphaMode, float>();
