@@ -132,6 +132,12 @@ internal static class PngCodec
                 z.ReadExactly(row);
                 adler = Checksums.Adler32(row, adler);
                 Unfilter(row.AsSpan(1), previous.AsSpan(1), (bits + 7) / 8, row[0]);
+                if (type == 6 && depth == 8 && dx == 1)
+                {
+                    row.AsSpan(1).CopyTo(output.AsSpan(y * pitch, pitch));
+                    (row, previous) = (previous, row);
+                    continue;
+                }
                 int sample = 0;
                 for (int x = left; x < width; x += dx)
                 {
@@ -179,10 +185,22 @@ internal static class PngCodec
         Require(filter <= 4, "Invalid PNG row filter.");
         if (filter == 0)
             return;
+        if (filter == 1)
+        {
+            for (int i = stride; i < row.Length; i++)
+                row[i] += row[i - stride];
+            return;
+        }
+        if (filter == 2)
+        {
+            for (int i = 0; i < row.Length; i++)
+                row[i] += previous[i];
+            return;
+        }
         for (int i = 0; i < row.Length; i++)
         {
             int a = i < stride ? 0 : row[i - stride], b = previous[i], c = i < stride ? 0 : previous[i - stride];
-            int prediction = filter switch { 1 => a, 2 => b, 3 => (a + b) / 2, _ => Paeth(a, b, c) };
+            int prediction = filter == 3 ? (a + b) / 2 : Paeth(a, b, c);
             row[i] = (byte)(row[i] + prediction);
         }
     }

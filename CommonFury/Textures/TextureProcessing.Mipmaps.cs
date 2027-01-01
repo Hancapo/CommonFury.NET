@@ -67,6 +67,6 @@ public static partial class TextureProcessing
         return ImageResampler.Resize(planes, columns, slices.Length, columns, part.Depth, resize, floatChannels);
 
         byte[] ResizePlane(ReadOnlyMemory<byte> plane) =>
-            ImageResampler.Resize(plane.Span, surface.Width, surface.Height, mip.Width, mip.Height, resize, floatChannels);
+            ImageResampler.Resize(plane, surface.Width, surface.Height, mip.Width, mip.Height, resize, floatChannels);
     }
 }

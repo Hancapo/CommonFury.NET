@@ -30,6 +30,44 @@ public sealed class TextureCodecTests
         Assert.Equal(expected, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pixels)));
     }
 
+    [Theory]
+    [InlineData(TextureFormat.BC4Unorm)]
+    [InlineData(TextureFormat.BC5Unorm)]
+    public void ChannelIndicesPackInTexelOrderAcrossBothHalves(TextureFormat format)
+    {
+        // Exact 8-entry ramp from 252 to 0, with the green channel running in reverse.
+        byte[] rgba = new byte[64];
+        for (int i = 0; i < 16; i++)
+        {
+            rgba[4 * i] = (byte)((i * 3 % 8) * 36);
+            rgba[4 * i + 1] = (byte)(252 - rgba[4 * i]);
+        }
+        var surface = TextureCodec.Encode(new RgbaImage(4, 4, rgba), new() { Format = format, GenerateMipmaps = false });
+        var pixels = TextureCodec.Decode(surface).Pixels;
+        for (int i = 0; i < 64; i += 4)
+        {
+            Assert.Equal(rgba[i], pixels[i]);
+            Assert.Equal(format == TextureFormat.BC4Unorm ? rgba[i] : rgba[i + 1], pixels[i + 1]);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IndependentColorAndAlphaRampsKeepTheExtraIndexBit(bool alpha)
+    {
+        byte[] rgba = new byte[64];
+        byte[] four = [255, 171, 84, 0], eight = [255, 219, 183, 147, 108, 72, 36, 0];
+        for (int i = 0; i < 16; i++)
+        {
+            byte coarse = four[i / 4], fine = eight[i % 8];
+            rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = alpha ? coarse : fine;
+            rgba[i * 4 + 3] = alpha ? fine : coarse;
+        }
+        var surface = TextureCodec.Encode(new RgbaImage(4, 4, rgba), new() { Format = TextureFormat.BC7Unorm, GenerateMipmaps = false });
+        Assert.Equal(rgba, TextureCodec.Decode(surface).Pixels.ToArray());
+    }
+
     public static TheoryData<TextureFormat, Bc1AlphaMode, float> ParallelCases()
     {
         var cases = new TheoryData<TextureFormat, Bc1AlphaMode, float>();

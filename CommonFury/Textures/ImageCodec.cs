@@ -51,7 +51,7 @@ internal static class ImageCodec
             w.WriteInt32(offset);
             w.WriteInt32(108);
             w.WriteInt32(image.Width);
-            w.WriteInt32(-image.Height);
+            w.WriteInt32(image.Height);
             w.WriteUInt16(1);
             w.WriteUInt16(32);
             w.WriteInt32(3);
@@ -72,7 +72,12 @@ internal static class ImageCodec
             w.WriteByte(32);
             w.WriteByte(0x28);
         }
-        PixelCodec.Encode(image.Pixels, TextureFormat.B8G8R8A8Unorm, bytes.AsSpan(offset));
+        int pitch = image.Width * 4;
+        for (int y = 0; y < image.Height; y++)
+        {
+            int source = (bmp ? image.Height - 1 - y : y) * pitch;
+            PixelCodec.Encode(image.Pixels.Slice(source, pitch), TextureFormat.B8G8R8A8Unorm, bytes.AsSpan(offset + y * pitch, pitch));
+        }
         return bytes;
     }
 
@@ -129,6 +134,11 @@ internal static class ImageCodec
         for (int y = 0; y < height; y++)
         {
             var row = input.Slice(offset + pitch * (signedHeight < 0 ? y : height - 1 - y), pitch);
+            if (depth == 32 && masks.SequenceEqual([0xff0000u, 0xff00u, 0xffu, 0xff000000u]))
+            {
+                PixelCodec.Decode(row, TextureFormat.B8G8R8A8Unorm, output.AsSpan(y * pitch, pitch));
+                continue;
+            }
             for (int x = 0; x < width; x++)
             {
                 var p = output.AsSpan((y * width + x) * 4, 4);

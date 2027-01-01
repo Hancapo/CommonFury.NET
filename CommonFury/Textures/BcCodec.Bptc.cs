@@ -36,6 +36,8 @@ internal static partial class BcCodec
     ];
 
     private const ulong SingleSubset = 1UL << 32;
+    private static ReadOnlySpan<byte> Weights2 => [0, 21, 43, 64];
+    private static ReadOnlySpan<byte> Weights3 => [0, 9, 18, 27, 37, 46, 55, 64];
     private static ReadOnlySpan<byte> Weights4 => [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
 
     private static int Read(ref UInt128 bits, int count)
@@ -49,8 +51,8 @@ internal static partial class BcCodec
     {
         ReadOnlySpan<byte> weights = width switch
         {
-            2 => [0, 21, 43, 64],
-            3 => [0, 9, 18, 27, 37, 46, 55, 64],
+            2 => Weights2,
+            3 => Weights3,
             _ => Weights4
         };
         return weights[Read(ref bits, width - (int)((shape >> (32 + i)) & 1))];
@@ -98,8 +100,7 @@ internal static partial class BcCodec
                     value = 2 * value + p;
                     width++;
                 }
-                value <<= 8 - width;
-                value |= value >> width;
+                value = Expand7(value, width);
             }
         }
 

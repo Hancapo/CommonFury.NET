@@ -9,6 +9,7 @@ internal static partial class JpegCodec
     {
         private readonly int[] ends = new int[16], offsets = new int[16];
         private readonly byte[] symbols;
+        private readonly ushort[] prefix = new ushort[256];
 
         internal Huffman(ref BinarySpanReader r)
         {
@@ -22,10 +23,19 @@ internal static partial class JpegCodec
                 Require(code < (2 << i) && total <= 256, "Invalid JPEG Huffman code lengths.");
             }
             symbols = r.ReadBytes(total).ToArray();
+            for (int i = 0; i < 8; i++)
+            {
+                int start = i == 0 ? 0 : ends[i - 1] * 2;
+                for (int j = start; j < ends[i]; j++)
+                    prefix.AsSpan(j << (7 - i), 1 << (7 - i)).Fill((ushort)((symbols[j + offsets[i]] << 8) | (i + 1)));
+            }
         }
 
         internal int Decode(ref EntropyReader reader)
         {
+            int entry = prefix[reader.Prefix()];
+            if (entry != 0 && reader.TrySkip(entry & 255))
+                return entry >> 8;
             int code = 0;
             for (int i = 0; i < 16; i++)
             {
@@ -42,6 +52,31 @@ internal static partial class JpegCodec
         private BinarySpanReader reader = new(input);
         private int bits, pending;
         internal int Position => reader.Position;
+
+        // Pad short prefixes without consuming a marker or a stuffed 0xff.
+        internal int Prefix()
+        {
+            if (pending < 8 && reader.Remaining > 0)
+            {
+                int value = reader.ReadByte();
+                if (value == 255)
+                    reader.Seek(reader.Position - 1);
+                else
+                {
+                    bits = (bits << 8) | value;
+                    pending += 8;
+                }
+            }
+            return (pending >= 8 ? bits >> (pending - 8) : bits << (8 - pending)) & 255;
+        }
+
+        internal bool TrySkip(int count)
+        {
+            if (count > pending)
+                return false;
+            pending -= count;
+            return true;
+        }
 
         internal int Bits(int n)
         {

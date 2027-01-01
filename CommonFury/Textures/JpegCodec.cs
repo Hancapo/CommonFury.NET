@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using CommonFury.Binary;
 using static CommonFury.Binary.BinaryLayout;
 
@@ -13,34 +15,50 @@ internal static partial class JpegCodec
         58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63
     ];
 
-    private static readonly double[] Basis = CreateBasis();
+    private static readonly double[] Basis = CreateBasis(false), Inverse = CreateBasis(true);
 
-    private static double[] CreateBasis()
+    private static double[] CreateBasis(bool inverse)
     {
         var result = new double[64];
         for (int u = 0; u < 8; u++)
             for (int x = 0; x < 8; x++)
-                result[8 * u + x] = u == 0 ? Math.Sqrt(.125) : .5 * Math.Cos((2 * x + 1) * u * Math.PI / 16);
+                result[inverse ? 8 * u + x : 8 * x + u] = u == 0 ? Math.Sqrt(.125) : .5 * Math.Cos((2 * x + 1) * u * Math.PI / 16);
         return result;
     }
 
     // Apply the orthonormal DCT to rows and columns. Its transpose is the inverse.
     private static void Transform(ReadOnlySpan<double> input, Span<double> output, bool inverse)
     {
-        Span<double> temp = stackalloc double[64];
-        Pass(input, temp, inverse);
-        Pass(temp, output, inverse);
-
-        static void Pass(ReadOnlySpan<double> source, Span<double> target, bool inverse)
+        var basis = inverse ? Inverse : Basis;
+        var matrix = MemoryMarshal.Cast<double, Vector256<double>>(basis);
+        Span<Vector256<double>> rows = stackalloc Vector256<double>[16];
+        for (int y = 0; y < 8; y++)
         {
-            for (int y = 0; y < 8; y++)
-                for (int i = 0; i < 8; i++)
-                {
-                    double sum = 0;
-                    for (int k = 0; k < 8; k++)
-                        sum += source[8 * y + k] * Basis[inverse ? 8 * k + i : i * 8 + k];
-                    target[i * 8 + y] = sum;
-                }
+            var lo = Vector256<double>.Zero;
+            var hi = Vector256<double>.Zero;
+            for (int k = 0; k < 8; k++)
+            {
+                var v = Vector256.Create(input[8 * y + k]);
+                lo += v * matrix[2 * k];
+                hi += v * matrix[2 * k + 1];
+            }
+            rows[2 * y] = lo;
+            rows[2 * y + 1] = hi;
+        }
+
+        var target = MemoryMarshal.Cast<double, Vector256<double>>(output);
+        for (int i = 0; i < 8; i++)
+        {
+            var lo = Vector256<double>.Zero;
+            var hi = Vector256<double>.Zero;
+            for (int k = 0; k < 8; k++)
+            {
+                var v = Vector256.Create(basis[8 * k + i]);
+                lo += v * rows[2 * k];
+                hi += v * rows[2 * k + 1];
+            }
+            target[2 * i] = lo;
+            target[2 * i + 1] = hi;
         }
     }
 
@@ -58,16 +76,19 @@ internal static partial class JpegCodec
             if (Table is null || Successive[0] == 0)
                 throw new InvalidDataException("Missing JPEG component.");
             Samples = new byte[Blocks.Length];
-            Span<double> input = stackalloc double[64], output = stackalloc double[64];
-            for (int start = 0; start < Blocks.Length; start += 64)
+            TextureCodec.ForBatches(Blocks.Length / 64, Blocks.Length, new(), (from, to) =>
             {
-                for (int k = 0; k < 64; k++)
-                    input[Zigzag[k]] = (double)Blocks[start + k] * Table[k];
-                Transform(input, output, inverse: true);
-                int x = start / 64 % Pitch * 8, y = start / 64 / Pitch * 8;
-                for (int i = 0; i < 64; i++)
-                    Samples[(y + i / 8) * Pitch * 8 + x + i % 8] = Clamp(output[i] + 128);
-            }
+                Span<double> input = stackalloc double[64], output = stackalloc double[64];
+                for (int start = 64 * from; start < 64 * to; start += 64)
+                {
+                    for (int k = 0; k < 64; k++)
+                        input[Zigzag[k]] = (double)Blocks[start + k] * Table[k];
+                    Transform(input, output, inverse: true);
+                    int x = start / 64 % Pitch * 8, y = start / 64 / Pitch * 8;
+                    for (int i = 0; i < 64; i++)
+                        Samples[(y + i / 8) * Pitch * 8 + x + i % 8] = Clamp(output[i] + 128);
+                }
+            });
             Blocks = [];
         }
 
@@ -187,41 +208,44 @@ internal static partial class JpegCodec
             c.Reconstruct();
         byte[] output = new byte[w * h * 4];
         bool rgb = components.Length == 3 && (adobe == 0 || components[0].Id == 'R' && components[1].Id == 'G' && components[2].Id == 'B');
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-            {
-                int i = 4 * (x + y * w);
-                double a = components[0].Sample(x, y, maxH, maxV);
-                double red = a, green = a, blue = a;
-                if (components.Length > 1)
+        TextureCodec.ForBatches(h, (long)w * h, new(), (from, to) =>
+        {
+            for (int y = from; y < to; y++)
+                for (int x = 0; x < w; x++)
                 {
-                    double b = components[1].Sample(x, y, maxH, maxV);
-                    double c = components[2].Sample(x, y, maxH, maxV);
-                    if (rgb || components.Length == 4 && adobe != 2)
-                        (green, blue) = (b, c);
-                    else
+                    int i = 4 * (x + y * w);
+                    double a = components[0].Sample(x, y, maxH, maxV);
+                    double red = a, green = a, blue = a;
+                    if (components.Length > 1)
                     {
-                        red = a + 1.402 * (c - 128);
-                        green = a - .344136 * (b - 128) - .714136 * (c - 128);
-                        blue = a + 1.772 * (b - 128);
+                        double b = components[1].Sample(x, y, maxH, maxV);
+                        double c = components[2].Sample(x, y, maxH, maxV);
+                        if (rgb || components.Length == 4 && adobe != 2)
+                            (green, blue) = (b, c);
+                        else
+                        {
+                            red = a + 1.402 * (c - 128);
+                            green = a - .344136 * (b - 128) - .714136 * (c - 128);
+                            blue = a + 1.772 * (b - 128);
+                        }
+                        if (components.Length == 4)
+                        {
+                            double k = components[3].Sample(x, y, maxH, maxV) / 255;
+                            if (adobe == 2 || adobe < 0)
+                                (red, green, blue) = (255 - red, 255 - green, 255 - blue);
+                            if (adobe < 0)
+                                k = 1 - k;
+                            red *= k;
+                            green *= k;
+                            blue *= k;
+                        }
                     }
-                    if (components.Length == 4)
-                    {
-                        double k = components[3].Sample(x, y, maxH, maxV) / 255;
-                        if (adobe == 2 || adobe < 0)
-                            (red, green, blue) = (255 - red, 255 - green, 255 - blue);
-                        if (adobe < 0)
-                            k = 1 - k;
-                        red *= k;
-                        green *= k;
-                        blue *= k;
-                    }
+                    output[i] = Clamp(red);
+                    output[i + 1] = Clamp(green);
+                    output[i + 2] = Clamp(blue);
+                    output[i + 3] = 255;
                 }
-                output[i] = Clamp(red);
-                output[i + 1] = Clamp(green);
-                output[i + 2] = Clamp(blue);
-                output[i + 3] = 255;
-            }
+        });
         return RgbaImage.FromOwned(w, h, output);
     }
 }
