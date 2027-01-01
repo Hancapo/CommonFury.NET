@@ -2,12 +2,12 @@
 
 # CommonFury
 
-A .NET 10 library of building blocks for 3D and 2D asset work: binary I/O, hashing, DEFLATE, Zstandard, LZX and LZ4, math and geometry,
-collision hierarchies, textures (DDS, DXGI pixel formats, BC1–BC5 and BC7 encoding, BC1–BC7 decoding, ASTC decoding, block-linear layouts),
+A .NET 11 library of building blocks for 3D and 2D asset work, including binary I/O, hashing, DEFLATE, Zstandard, LZX and LZ4, math and geometry,
+collision hierarchies, textures (DDS, DXGI pixel formats, BC1–BC7 encoding and decoding, ASTC decoding, block-linear layouts),
 vertex data, skinning, animation sequences, height maps and PCM audio, plus readers and writers for RAGE formats such as PSO, RBF
 and data XML.
-AOT-compatible and managed, except image file I/O, resizing and block-compressed texture encoding and decoding, which use a
-bundled native codec.
+The library supports Native AOT. Image file I/O, resizing and BC1–BC7 coding use a bundled native codec.
+ASTC decoding and block-linear layouts are managed.
 
 Nothing here is tied to a particular game. Where formats vary between uses (pointer widths, name tables, limits, codecs, memory
 layouts), the caller passes the choice in. Readers treat input as untrusted: sizes are checked, decompression is capped and
@@ -35,7 +35,7 @@ malformed data fails with `InvalidDataException` or a diagnostic.
 | `CommonFury.Pso` | PSO containers that rewrite byte for byte (`PsoFile`); decoded graphs with typed values (`PsoDocument`, `PsoNode`, `PsoValue`s, `PsoMap`); schemas (`PsoSchema`); building and graph writing (`PsoBuilder`, `PsoGraphWriter`); name tables (`PsoNameTable`, `PsoHashStrings`) | name resolver; pointer layout when not detected; read limits |
 | `CommonFury.Rbf` | RBF documents read, written and validated (`RbfDocument`), with nodes, values, `RbfLimits`, `RbfDescriptor` and `RbfRecordType` | |
 | `CommonFury.Xml` | Bounded XML loading and canonical writing (`XmlDocumentCodec`), strict element reading and building (`XmlElementReader`, `XmlElements`), `platform="…"` selectors (`XmlPlatformSelection`) | platform names |
-| `CommonFury.Dlc` | Pack-type, content-group, data-file type and contents tokens that keep unrecognized values (`DlcPackType`, `DlcContentGroup`, `DlcDataFileType`, `DlcDataFileContents`) | additional token values, as C# 14 extension members |
+| `CommonFury.Dlc` | Pack-type, content-group, data-file type and contents tokens that keep unrecognized values (`DlcPackType`, `DlcContentGroup`, `DlcDataFileType`, `DlcDataFileContents`) | additional token values as C# extension members |
 | `CommonFury.Assets` | `DrawableLod`, `BoneChannelFlags` (bits 0–10), `YmapFlags`, `YmapContentFlags` | |
 
 Each namespace with diagnostics has its own stable codes (`PsoDiagnosticCodes`, `RbfDiagnosticCodes`, `XmlDiagnosticCodes`,
@@ -50,7 +50,7 @@ DEFLATE, DDS, pixel and BC1 conversion, RBF and PSO validation and rewriting, he
 ## Native texture codec
 
 `RgbaImage` and the block-compressed paths of `TextureCodec` call `commonfury_texture.dll`, an internal native library built from
-[CommonFury/native](CommonFury/native) (rgbcx and bc7e encoders, bcdec decoder, stb image I/O and resizing). Its C ABI is
+[CommonFury/native](CommonFury/native) (rgbcx, DirectXTex BC6H and bc7e encoders, bcdec decoder, stb image I/O and resizing). Its C ABI is
 private to CommonFury and versioned with it. On Windows x64 the CommonFury project builds it with CMake and the Visual Studio
 C++ tools and copies it to the output of every project that references CommonFury. The CMake project supports only MSVC on x64,
 so other platforms build with `BuildNativeTextures=false` and have no block-compressed coding, image I/O or resizing until the
@@ -95,17 +95,24 @@ await foreach (var match in collider.SearchAsync(query, cancellationToken))
 ## Audio decoder
 
 `CommonFury.Miniaudio` adds `MiniaudioDecoder`, an `IAudioDecoder` for WAV, FLAC, MP3 and Ogg Vorbis backed by a native
-miniaudio build (`commonfury_audio.dll`, 385 KB on win-x64). The core library stays fully managed. On Windows x64 the
+miniaudio build (`commonfury_audio.dll`, 385 KB on win-x64). The core audio APIs stay fully managed. On Windows x64 the
 project builds the DLL with CMake and the Visual Studio C++ tools; see
 [CommonFury.Miniaudio/native/THIRD_PARTY.md](CommonFury.Miniaudio/native/THIRD_PARTY.md) for sources, licenses and other
 platforms.
 
 ## Build and test
 
+Use the stable .NET 11 SDK (11.0.101 or later in the 11.0 series). The solution targets `net11.0` with C# 15.
+On Windows x64, install the Visual Studio 2022 C++ tools and CMake for the native codecs.
+
 ```
 dotnet build CommonFury.slnx
 dotnet test --solution CommonFury.slnx
 ```
+
+Projects that build CommonFury from source under a pinned .NET 10 SDK still target `net10.0`.
+On .NET 11, `RawDeflate` uses `DeflateDecoder` to read spans directly and locate the end of the compressed data.
+Both builds enforce the same output limits and Adler-32 trailer checks.
 
 ## License
 
