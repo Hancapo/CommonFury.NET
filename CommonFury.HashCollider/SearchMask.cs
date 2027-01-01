@@ -154,7 +154,8 @@ internal sealed class SearchMask
         string mask = query.Mask ?? "?w";
         if (mask.Length > 8192)
             throw new ArgumentException("Mask exceeds 8192 characters.");
-        var dictionaries = new Dictionary<int, string[]>();
+        // By reference: one list in several positions is normalized once and takes one range on the GPU.
+        var dictionaries = new Dictionary<IReadOnlyList<string>, string[]>(ReferenceEqualityComparer.Instance);
         int words = 0;
         string[] Dictionary()
         {
@@ -162,10 +163,10 @@ internal sealed class SearchMask
             words++;
             if (slot >= query.Dictionaries.Count)
                 throw new ArgumentException("Supply a dictionary for each ?w or one shared dictionary.");
-            if (!dictionaries.TryGetValue(slot, out string[]? values))
+            var source = query.Dictionaries[slot];
+            ArgumentNullException.ThrowIfNull(source);
+            if (!dictionaries.TryGetValue(source, out string[]? values))
             {
-                var source = query.Dictionaries[slot];
-                ArgumentNullException.ThrowIfNull(source);
                 var unique = new HashSet<string>(StringComparer.Ordinal);
                 var list = new List<string>();
                 foreach (string word in source)
@@ -178,7 +179,7 @@ internal sealed class SearchMask
                 if (list.Count == 0)
                     throw new ArgumentException("Each dictionary needs at least one nonempty word.");
                 values = [.. list];
-                dictionaries.Add(slot, values);
+                dictionaries.Add(source, values);
             }
             return values;
         }
