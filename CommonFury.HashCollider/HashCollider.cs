@@ -112,7 +112,7 @@ public sealed class HashCollider : IDisposable
                         if (progress != null)
                         {
                             done += (BigInteger)batch.Rows * batch.Columns * (mask.Total / (mask.Left * mask.Right));
-                            progress.Report(new(maskIndex, done, mask.Total));
+                            progress.Report(new(maskIndex, done, mask.Total, mask.Generated));
                         }
                     }
                 }
@@ -134,9 +134,13 @@ public sealed class HashCollider : IDisposable
 
     private static IEnumerable<Tile> Tiles(SearchMask mask, int rows, int columns)
     {
-        for (BigInteger left = 0; left < mask.Left; left += rows)
-            for (BigInteger right = 0; right < mask.Right; right += columns)
-                yield return new(left, right, (int)BigInteger.Min(rows, mask.Left - left), (int)BigInteger.Min(columns, mask.Right - right));
+        // Runs that fit in one tile are over soon enough one after another.
+        int runs = mask.Left / mask.Runs > rows ? mask.Runs : 1;
+        BigInteger length = mask.Left / runs;
+        for (BigInteger left = 0; left < length; left += rows)
+            for (int run = 0; run < runs; run++)
+                for (BigInteger right = 0; right < mask.Right; right += columns)
+                    yield return new(run * length + left, right, (int)BigInteger.Min(rows, length - left), (int)BigInteger.Min(columns, mask.Right - right));
     }
 
     private readonly record struct Tile(BigInteger Left, BigInteger Right, int Rows, int Columns)

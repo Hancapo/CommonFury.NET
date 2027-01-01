@@ -48,7 +48,7 @@ public sealed class ColliderTests
         string[] words = [.. Enumerable.Range(1, 40).Select(n => new string('b', n))];
         var names = words.Select(s => "first_" + s + "_é").ToArray();
         var hashes = names.Select(s => MurmurHash3.Hash64(Encoding.UTF8.GetBytes(s))).ToArray();
-        query = new HashQuery { Targets = hashes, Mask = "?w_?w", Dictionaries = [["first"], words], Suffix = "_É" };
+        query = new HashQuery { Targets = hashes, Mask = "?w_?w", Dictionaries = [["first"], words], Suffixes = ["_É"] };
         var results = await gpu.SearchAsync(query, token).ToListAsync(token);
         Assert.Equal(names, results.Select(m => m.Name));
     }
@@ -77,11 +77,11 @@ public sealed class ColliderTests
     {
         using var gpu = Open();
         var token = TestContext.Current.CancellationToken;
-        var query = new HashQuery { Targets = [0xB779A091], Prefix = "add", MaxLength = 2 };
+        var query = new HashQuery { Targets = [0xB779A091], Prefixes = ["add"], MaxLength = 2 };
         Assert.Empty(await gpu.SearchAsync(query, token).ToListAsync(token));
-        query = new HashQuery { Targets = [0xB779A091], Mask = "?w", Prefix = "add", Dictionaries = [["er"]], MaxLength = 4 };
+        query = new HashQuery { Targets = [0xB779A091], Mask = "?w", Prefixes = ["add"], Dictionaries = [["er"]], MaxLength = 4 };
         Assert.Empty(await gpu.SearchAsync(query, token).ToListAsync(token));
-        query = new HashQuery { Targets = [0xB779A091], Prefix = "ad", Suffix = "r", MinLength = 5, MaxLength = 5 };
+        query = new HashQuery { Targets = [0xB779A091], Prefixes = ["ad"], Suffixes = ["r"], MinLength = 5, MaxLength = 5 };
         Assert.Equal("adder", (await gpu.SearchAsync(query, token).SingleAsync(token)).Name);
     }
 
@@ -216,6 +216,67 @@ public sealed class ColliderTests
         var token = TestContext.Current.CancellationToken;
         var query = new HashQuery { Targets = [0, 1], Mask = "", MinLength = 0 };
         Assert.Equal(new HashMatch(0, ""), await gpu.SearchAsync(query, token).SingleAsync(token));
+    }
+
+    [Theory]
+    [InlineData(ColliderAlgorithm.Joaat)]
+    [InlineData(ColliderAlgorithm.Murmur64)]
+    public async Task TriesEveryAffixWithWordsAndGeneratedNames(ColliderAlgorithm algorithm)
+    {
+        using var gpu = Open(algorithm);
+        var token = TestContext.Current.CancellationToken;
+        ulong Hash(string name) => algorithm == ColliderAlgorithm.Joaat
+            ? Jenkins.HashCaseSensitive(name) : MurmurHash3.Hash64(Encoding.UTF8.GetBytes(name));
+        string[] names = ["f_cab", "veh_cab", "cab", "f_cab_é", "veh_cab_é", "cab_é"];
+        var words = new HashQuery
+        {
+            Targets = [.. names.Select(Hash)],
+            Mask = "?w",
+            Dictionaries = [["cab", "abc"]],
+            Prefixes = ["F_", "veh_", "", "f_"],
+            Suffixes = ["", "_é"]
+        };
+        Assert.Equal(names.Order(), (await gpu.SearchAsync(words, token).ToListAsync(token)).Select(hit => hit.Name).Order());
+
+        // The limits leave out the shortest name, "cab", and the longest, "veh_cab_é".
+        var letters = new HashQuery
+        {
+            Targets = words.Targets, Alphabet = "abc", Prefixes = words.Prefixes, Suffixes = words.Suffixes, MinLength = 5, MaxLength = 8
+        };
+        var progress = new ProgressLog();
+        var found = (await gpu.SearchAsync(letters, token, progress).ToListAsync(token)).Select(hit => hit.Name);
+        Assert.Equal(["cab_é", "f_cab", "f_cab_é", "veh_cab"], found.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(Enumerable.Range(0, 9), progress.Values.Select(value => value.Generated).Distinct());
+
+        var gap = new HashQuery { Targets = [Hash("longprefix_ab")], Alphabet = "ab", Prefixes = ["longprefix_", ""], MinLength = 13, MaxLength = 13 };
+        progress = new ProgressLog();
+        Assert.Equal("longprefix_ab", (await gpu.SearchAsync(gap, token, progress).SingleAsync(token)).Name);
+        Assert.Equal([2, 13], progress.Values.Select(value => value.Generated).Distinct());
+    }
+
+    [Theory]
+    [InlineData(ColliderAlgorithm.Joaat)]
+    [InlineData(ColliderAlgorithm.Murmur64)]
+    public async Task ReachesTheLastAffixInTheFirstBatches(ColliderAlgorithm algorithm)
+    {
+        using var gpu = Open(algorithm);
+        var token = TestContext.Current.CancellationToken;
+        string[] words = [.. Enumerable.Range(0, 2048).Select(i => $"w{i:0000}")];
+        string name = "c_w0000w0000_z";
+        var query = new HashQuery
+        {
+            Targets = [algorithm == ColliderAlgorithm.Joaat ? Jenkins.Hash(name) : MurmurHash3.Hash64(Encoding.UTF8.GetBytes(name))],
+            Mask = "?w?w",
+            Dictionaries = [words],
+            Prefixes = ["a_", "b_", "c_"],
+            Suffixes = ["_x", "_y", "_z"]
+        };
+        var progress = new ProgressLog();
+        await foreach (var hit in gpu.SearchAsync(query, token, progress))
+            if (hit.Name == name)
+                break;
+        // One suffix is 12.6 million names, so finishing them in turn would take a dozen batches first.
+        Assert.InRange(progress.Values.Count, 0, 2);
     }
 
     private sealed class ProgressLog : IProgress<HashProgress>

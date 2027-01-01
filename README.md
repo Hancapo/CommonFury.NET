@@ -84,10 +84,12 @@ await foreach (var match in collider.SearchAsync(query, cancellationToken))
 - Supply one list of complete names without a mask to scan a catalog. A mask can reuse one dictionary for
   all `?w` positions or take one list per position. Use `?l`, `?u`, `?d`, `?h`, `?a`, `?1` or `??` for lowercase,
   uppercase, digits, lowercase hex, identifier characters, a custom ASCII alphabet or a literal question mark.
-- With neither a mask nor a dictionary, the search enumerates the alphabet by increasing length. Limits count
+- With neither a mask nor a dictionary, the search enumerates the alphabet, one more character at a time. Limits count
   UTF-8 bytes of the whole name, including prefix and suffix. `MaxResults` caps distinct matches across all targets.
   Large searches can be expensive. Pass a cancellation token and optionally an `IProgress<HashProgress>` for
   per-mask or per-batch updates. Searches stop at a batch boundary or between results.
+- `Prefixes` and `Suffixes` are alternatives that every batch tries together, so none waits for another to finish.
+  Include `""` to also try names without one.
 - Set `PatternRounds` with one list of related examples to try learned prefixes, suffixes and adjacent numbers.
   Later rounds extend only matches with one spelling so far. `PatternBudget` bounds generation per round.
 - Names are literal UTF-8 with ASCII A-Z folded for JOAAT or invariant lowercase for Murmur64, unless
