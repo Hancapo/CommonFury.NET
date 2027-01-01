@@ -144,6 +144,37 @@ public sealed class TextureCodecTests
         }
     }
 
+    [Fact]
+    public void FastBc1PacksFourColorRampAndClampsPartialBlocks()
+    {
+        // Black and white endpoints give an exact four-color ramp. The last
+        // column and row are repeated to fill the second block.
+        byte[] ramp = [255, 0, 170, 85, 0, 255, 85];
+        var pixels = new byte[7 * 3 * 4];
+        for (int i = 0; i < 21; i++)
+            pixels.AsSpan(i * 4, 3).Fill(ramp[i % 7]);
+        var options = new TextureEncodingOptions { Format = TextureFormat.BC1Unorm, Quality = 0, GenerateMipmaps = false };
+        var surface = TextureCodec.Encode(new RgbaImage(7, 3, pixels), options);
+        Assert.Equal([255, 255, 0, 0, 0xe4, 0xe4, 0xe4, 0xe4,
+                      255, 255, 0, 0, 0xf1, 0xf1, 0xf1, 0xf1], surface.Data.ToArray());
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(1f)]
+    public void OpaqueBc1MatchesPunchThroughWithNoTransparentTexels(float quality)
+    {
+        var pixels = new byte[127 * 93 * 4];
+        new Random(88).NextBytes(pixels);
+        for (int i = 3; i < pixels.Length; i += 4)
+            pixels[i] = 255;
+        var image = new RgbaImage(127, 93, pixels);
+        var options = new TextureEncodingOptions { Format = TextureFormat.BC1UnormSrgb, Quality = quality, GenerateMipmaps = false };
+        var opaque = TextureCodec.Encode(image, options);
+        var cutout = TextureCodec.Encode(image, options with { Bc1Alpha = Bc1AlphaMode.PunchThrough });
+        Assert.True(opaque.Data.Span.SequenceEqual(cutout.Data.Span));
+    }
+
     public static TheoryData<TextureFormat, Bc1AlphaMode, float> ParallelCases()
     {
         var cases = new TheoryData<TextureFormat, Bc1AlphaMode, float>();

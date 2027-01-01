@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using CommonFury.Numerics;
@@ -27,7 +28,8 @@ internal static partial class BcCodec
         int mask = 0;
         block = block[^8..];
         Vector4 a, b;
-        bool wide = Vector512.IsHardwareAccelerated && BitConverter.IsLittleEndian && options.Bc1Alpha == Bc1AlphaMode.Opaque;
+        // On AVX2 the JIT splits each 16-texel vector into two eight-texel halves.
+        bool wide = Vector256.IsHardwareAccelerated && BitConverter.IsLittleEndian && options.Bc1Alpha == Bc1AlphaMode.Opaque;
         Vector4 sum = default;
         if (wide)
             FitOpaque(tile, out a, out b, out sum);
@@ -96,6 +98,7 @@ internal static partial class BcCodec
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void FitOpaque(ReadOnlySpan<byte> tile, out Vector4 a, out Vector4 b, out Vector4 sum)
     {
         var pixels = Vector512.Create<byte>(tile).AsInt32();
@@ -103,29 +106,45 @@ internal static partial class BcCodec
         var x = Vector512.ConvertToSingle(pixels & mask);
         var y = Vector512.ConvertToSingle((pixels >>> 8) & mask);
         var z = Vector512.ConvertToSingle((pixels >>> 16) & mask);
-        sum = new(Vector512.Sum(x), Vector512.Sum(y), Vector512.Sum(z), 0);
+        sum = SumRgb(pixels & Vector512.Create(0xff00ff), (pixels >>> 8) & mask);
         var mean = sum / 16;
         x -= Vector512.Create(mean.X);
         y -= Vector512.Create(mean.Y);
         z -= Vector512.Create(mean.Z);
         var lengths = x * x + y * y + z * z;
         int i = Vector512.IndexOf(lengths, Maximum(lengths));
-        Vector4 axis = new(x[i], y[i], z[i], 0);
-        Vector4 r = new(Vector512.Dot(x, x), Vector512.Dot(x, y), Vector512.Dot(x, z), 0);
-        Vector4 g = new(r.Y, Vector512.Dot(y, y), Vector512.Dot(y, z), 0);
-        Vector4 blue = new(r.Z, g.Z, Vector512.Dot(z, z), 0);
+        Vector4 axis = new Vector4(tile[i * 4], tile[i * 4 + 1], tile[i * 4 + 2], 0) - mean;
+        Vector4 r = new(Dot(x, x), Dot(x, y), Dot(x, z), 0);
+        Vector4 g = new(r.Y, Dot(y, y), Dot(y, z), 0);
+        Vector4 blue = new(r.Z, g.Z, Dot(z, z), 0);
         axis = ColorAxis(axis, r, g, blue);
         var projections = x * axis.X + y * axis.Y + z * axis.Z;
         a = mean - Maximum(-projections) * axis;
         b = mean + Maximum(projections) * axis;
     }
 
+    // Fold the two halves before doing a single horizontal reduction.
+    private static int Sum(Vector512<int> v) => Vector256.Sum(v.GetLower() + v.GetUpper());
+
+    // Red and blue share one sum. Even with weights of three, 16 × 255 × 3 fits in each half.
+    private static Vector4 SumRgb(Vector512<int> redBlue, Vector512<int> green)
+    {
+        int rb = Sum(redBlue);
+        return new(rb & 65535, Sum(green), rb >> 16, 0);
+    }
+
+    private static float Dot(Vector512<float> a, Vector512<float> b)
+    {
+        var product = a * b;
+        return Vector256.Sum(product.GetLower() + product.GetUpper());
+    }
+
     private static float Maximum(Vector512<float> v)
     {
-        var halves = Vector256.Max(v.GetLower(), v.GetUpper());
-        var pairs = Vector128.Max(halves.GetLower(), halves.GetUpper());
-        pairs = Vector128.Max(pairs, Vector128.Shuffle(pairs, Vector128.Create(2, 3, 0, 1)));
-        return Math.Max(pairs[0], pairs[1]);
+        var halves = Vector256.MaxNative(v.GetLower(), v.GetUpper());
+        var pairs = Vector128.MaxNative(halves.GetLower(), halves.GetUpper());
+        pairs = Vector128.MaxNative(pairs, Vector128.Shuffle(pairs, Vector128.Create(2, 3, 0, 1)));
+        return float.MaxNative(pairs[0], pairs[1]);
     }
 
     private static Vector4 ColorAxis(Vector4 axis, Vector4 r, Vector4 g, Vector4 blue)
@@ -137,6 +156,7 @@ internal static partial class BcCodec
 
     // Compare all 16 texels together. Packing the index below the error keeps
     // the first palette entry on ties, just like the scalar search.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static uint SelectColors(ReadOnlySpan<byte> tile, ReadOnlySpan<byte> palette, Vector4 sum, out float error, ref LeastSquares fit, bool refine)
     {
         var pixels = Vector512.Create<byte>(tile).AsInt32();
@@ -153,18 +173,22 @@ internal static partial class BcCodec
             var distance = dr * dr + dg * dg + db * db;
             best = Vector512.Min(best, (distance << 2) | Vector512.Create(j));
         }
-        error = Vector512.Sum(best >>> 2);
+        error = Sum(best >>> 2);
         if (refine)
-            fit = LeastSquares.FourColors(r, g, b, sum, best & Vector512.Create(3));
+            fit = LeastSquares.FourColors(pixels & Vector512.Create(0xff00ff), g, sum, best & Vector512.Create(3));
         var place = Vector512.Create(1, 4, 16, 64, 256, 1024, 4096, 16384,
             65536, 262144, 1048576, 4194304, 16777216, 67108864, 268435456, 1073741824);
-        return (uint)Vector512.Dot(best & Vector512.Create(3), place);
+        return (uint)Sum((best & Vector512.Create(3)) * place);
     }
 
-    private static int Pack565(Vector4 v) =>
-        (int)(PixelMath.Quantize(Byte(v.X), 31) << 11 | PixelMath.Quantize(Byte(v.Y), 63) << 5 | PixelMath.Quantize(Byte(v.Z), 31));
-
-    private static byte Byte(float value) => (byte)Math.Clamp(value + .5f, 0, 255);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Pack565(Vector4 v)
+    {
+        v = Vector4.ClampNative(v + new Vector4(.5f), Vector4.Zero, new Vector4(255));
+        var rgb = Vector128.ConvertToInt32Native(v.AsVector128());
+        return (int)(PixelMath.Quantize((byte)rgb[0], 31) << 11 | PixelMath.Quantize((byte)rgb[1], 63) << 5
+            | PixelMath.Quantize((byte)rgb[2], 31));
+    }
 
     private static void EncodeChannel(ReadOnlySpan<byte> samples, int component, Span<byte> block, bool precise, float quality)
     {
@@ -385,12 +409,16 @@ internal static partial class BcCodec
         private Vector4 left, right;
 
         // In units of thirds, BC1 palette indices 0,1,2,3 have weights 0,3,1,2.
-        internal static LeastSquares FourColors(Vector512<int> r, Vector512<int> g, Vector512<int> b, Vector4 sum, Vector512<int> indices)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static LeastSquares FourColors(Vector512<int> rb, Vector512<int> g, Vector4 sum, Vector512<int> indices)
         {
-            var t = Vector512.Shuffle(Vector512.Create(0, 3, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), indices);
+            var weights = Vector256.Create(0, 3, 1, 2, 0, 0, 0, 0);
+            var t = Vector512.IsHardwareAccelerated
+                ? Vector512.Shuffle(Vector512.Create(weights, weights), indices)
+                : Vector512.Create(Vector256.Shuffle(weights, indices.GetLower()), Vector256.Shuffle(weights, indices.GetUpper()));
             // The other weight is 3 - t, so reuse the channel sums from the fit.
-            int total = Vector512.Sum(t), squared = Vector512.Dot(t, t);
-            Vector4 weighted = new(Vector512.Dot(t, r), Vector512.Dot(t, g), Vector512.Dot(t, b), 0);
+            int total = Sum(t), squared = Sum(t * t);
+            var weighted = SumRgb(t * rb, t * g);
             return new LeastSquares
             {
                 aa = 16 * 9 - 6 * total + squared,
