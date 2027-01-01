@@ -89,7 +89,7 @@ public static partial class TextureCodec
         int blocks = TextureFormats.Linear(format) switch
         {
             TextureFormat.BC6HUf16 or TextureFormat.BC6HSf16 => 64,
-            TextureFormat.BC7Unorm or TextureFormat.BC1Unorm => 256,
+            TextureFormat.BC7Unorm => 256,
             TextureFormat.BC4Unorm or TextureFormat.BC5Unorm => 1024,
             _ => 512
         };
