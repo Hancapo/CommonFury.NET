@@ -55,6 +55,21 @@ public sealed class HashingTests : IDisposable
     }
 
     [Fact]
+    public void Crc32MatchesBitwiseUpdatesAcrossAllTailLengths()
+    {
+        byte[] data = new byte[257];
+        new Random(12).NextBytes(data);
+        uint crc = uint.MaxValue;
+        for (int i = 1; i < data.Length; i++)
+        {
+            crc ^= data[i];
+            for (int bit = 0; bit < 8; bit++)
+                crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xEDB88320u);
+            Assert.Equal(~crc, Checksums.Crc32(data.AsSpan(1, i)));
+        }
+    }
+
+    [Fact]
     public void Adler32MatchesRfc1950Vectors()
     {
         Assert.Equal(1u, Checksums.Adler32([]));

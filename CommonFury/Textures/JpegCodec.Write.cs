@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 
 namespace CommonFury.Textures;
@@ -40,7 +41,7 @@ internal static partial class JpegCodec
         using var stream = new MemoryStream();
         stream.Write([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
         int scale = quality < 50 ? 5000 / quality : 200 - 2 * quality;
-        Span<byte> quant = stackalloc byte[128];
+        var quant = new byte[128];
         stream.Write([255, 219, 0, 132]);
         for (int t = 0; t < 2; t++)
         {
@@ -61,51 +62,72 @@ internal static partial class JpegCodec
         stream.Write(AcTable);
         stream.Write([255, 218, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0]);
         var writer = new EntropyWriter(stream);
-        Span<double> samples = stackalloc double[64];
-        Span<double> coefficients = stackalloc double[64];
+        // Transform independent MCUs in parallel. Only the entropy pass depends on
+        // the preceding DC predictor. Bound the staging buffer to 1.5 MiB.
+        const int mcuSize = 3 * 64;
+        int columns = (w + 7) / 8;
+        int count = checked(columns * ((h + 7) / 8));
+        int batch = Math.Min(count, 4096);
+        var blocks = ArrayPool<short>.Shared.Rent(batch * mcuSize);
         Span<int> previous = stackalloc int[3];
         previous.Clear();
-        for (int y = 0; y < h; y += 8)
-            for (int x = 0; x < w; x += 8)
-                for (int c = 0; c < 3; c++)
+        try
+        {
+            for (int start = 0; start < count; start += batch)
+            {
+                int length = Math.Min(batch, count - start);
+                TextureCodec.ForBatches(length, (long)length * mcuSize, new(), (from, to) =>
                 {
-                    for (int i = 0; i < 64; i++)
+                    Span<double> samples = stackalloc double[mcuSize];
+                    Span<double> coefficients = stackalloc double[64];
+                    for (int m = from; m < to; m++)
                     {
-                        int offset = 4 * (Math.Min(h - 1, y + i / 8) * w + Math.Min(w - 1, x + i % 8));
-                        var rgb = image.Pixels[offset..];
-                        samples[i] = c switch
+                        int x = (start + m) % columns * 8, y = (start + m) / columns * 8;
+                        for (int i = 0; i < 64; i++)
                         {
-                            0 => .299 * rgb[0] + .587 * rgb[1] + .114 * rgb[2] - 128,
-                            1 => -.168736 * rgb[0] - .331264 * rgb[1] + .5 * rgb[2],
-                            _ => .5 * rgb[0] - .418688 * rgb[1] - .081312 * rgb[2]
-                        };
-                    }
-                    Transform(samples, coefficients, inverse: false);
-                    int run = 0;
-                    for (int k = 0; k < 64; k++)
-                    {
-                        int value = (int)Math.Round(coefficients[Zigzag[k]] / quant[(c == 0 ? 0 : 64) + k]);
-                        if (k == 0)
-                        {
-                            writer.Value(DcCodes, 0, value - previous[c]);
-                            previous[c] = value;
+                            int offset = 4 * (Math.Min(h - 1, y + i / 8) * w + Math.Min(w - 1, x + i % 8));
+                            var rgb = image.Pixels[offset..];
+                            samples[i] = .299 * rgb[0] + .587 * rgb[1] + .114 * rgb[2] - 128;
+                            samples[64 + i] = -.168736 * rgb[0] - .331264 * rgb[1] + .5 * rgb[2];
+                            samples[128 + i] = .5 * rgb[0] - .418688 * rgb[1] - .081312 * rgb[2];
                         }
-                        else if (value == 0)
-                            run++;
-                        else
+                        for (int c = 0; c < 3; c++)
                         {
+                            Transform(samples[(64 * c)..], coefficients, inverse: false);
+                            var block = blocks.AsSpan(m * mcuSize + c * 64, 64);
+                            for (int k = 0; k < 64; k++)
+                                block[k] = (short)Math.Round(coefficients[Zigzag[k]] / quant[(c == 0 ? 0 : 64) + k]);
+                        }
+                    }
+                });
+                for (int m = 0; m < length; m++)
+                    for (int c = 0; c < 3; c++)
+                    {
+                        var block = blocks.AsSpan(m * mcuSize + c * 64, 64);
+                        writer.Value(DcCodes, 0, block[0] - previous[c]);
+                        previous[c] = block[0];
+                        int run = 0;
+                        for (int k = 1; k < 64; k++)
+                        {
+                            if (block[k] == 0)
+                            {
+                                run++;
+                                continue;
+                            }
                             while (run >= 16)
                             {
                                 writer.Symbol(AcCodes[240]);
                                 run -= 16;
                             }
-                            writer.Value(AcCodes, run, value);
+                            writer.Value(AcCodes, run, block[k]);
                             run = 0;
                         }
+                        if (run != 0)
+                            writer.Symbol(AcCodes[0]);
                     }
-                    if (run != 0)
-                        writer.Symbol(AcCodes[0]);
-                }
+            }
+        }
+        finally { ArrayPool<short>.Shared.Return(blocks); }
         writer.Finish();
         stream.Write([255, 217]);
         return stream.ToArray();

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using CommonFury.Numerics;
 
 namespace CommonFury.Textures;
@@ -40,14 +41,25 @@ internal static partial class BcCodec
         for (int y = 0; y < height; y += 4)
             for (int x = 0; x < width; x += 4)
             {
-                int count = Math.Min(4, width - x) * stride;
-                for (int row = 0; row < 4; row++)
+                if (!hdr && x + 4 <= width && y + 4 <= height)
                 {
-                    int offset = (Math.Min(height - 1, y + row) * width + x) * stride;
-                    var line = tile.Slice(row * 4 * stride, 4 * stride);
-                    input.Slice(offset, count).CopyTo(line);
-                    for (int i = count; i < line.Length; i += stride)
-                        line.Slice(count - stride, stride).CopyTo(line[i..]);
+                    int offset = (y * width + x) * 4, pitch = width * 4;
+                    input.Slice(offset, 16).CopyTo(tile);
+                    input.Slice(offset + pitch, 16).CopyTo(tile[16..]);
+                    input.Slice(offset + pitch * 2, 16).CopyTo(tile[32..]);
+                    input.Slice(offset + pitch * 3, 16).CopyTo(tile[48..]);
+                }
+                else
+                {
+                    int count = Math.Min(4, width - x) * stride;
+                    for (int row = 0; row < 4; row++)
+                    {
+                        int offset = (Math.Min(height - 1, y + row) * width + x) * stride;
+                        var line = tile.Slice(row * 4 * stride, 4 * stride);
+                        input.Slice(offset, count).CopyTo(line);
+                        for (int i = count; i < line.Length; i += stride)
+                            line.Slice(count - stride, stride).CopyTo(line[i..]);
+                    }
                 }
                 var block = output[..size];
                 if (hdr)
@@ -95,18 +107,22 @@ internal static partial class BcCodec
 
     private static void ColorPalette(int a, int b, bool transparent, Span<byte> palette)
     {
-        for (int c = 0; c < 3; c++)
-        {
-            int shift = c == 0 ? 11 : c == 1 ? 5 : 0;
-            uint max = c == 1 ? 63u : 31u;
-            uint x = (uint)(a >> shift) & max, y = (uint)(b >> shift) & max;
-            palette[c] = PixelMath.Expand(x, max);
-            palette[4 + c] = PixelMath.Expand(y, max);
-            palette[8 + c] = transparent ? PixelMath.Expand(x + y, 2 * max) : PixelMath.Expand(2 * x + y, 3 * max);
-            palette[12 + c] = transparent ? (byte)0 : PixelMath.Expand(x + 2 * y, 3 * max);
-        }
+        // Keep the 565 divisors constant for each channel.
+        Fill(a >> 11, b >> 11, 31, transparent, palette);
+        Fill(a >> 5, b >> 5, 63, transparent, palette[1..]);
+        Fill(a, b, 31, transparent, palette[2..]);
         palette[3] = palette[7] = palette[11] = 255;
         palette[15] = transparent ? (byte)0 : (byte)255;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void Fill(int a, int b, uint max, bool transparent, Span<byte> channel)
+        {
+            uint x = (uint)a & max, y = (uint)b & max;
+            channel[0] = PixelMath.Expand(x, max);
+            channel[4] = PixelMath.Expand(y, max);
+            channel[8] = transparent ? PixelMath.Expand(x + y, 2 * max) : PixelMath.Expand(2 * x + y, 3 * max);
+            channel[12] = transparent ? (byte)0 : PixelMath.Expand(x + 2 * y, 3 * max);
+        }
     }
 
     private static void ChannelPalette(byte a, byte b, bool precise, Span<byte> palette)
@@ -115,9 +131,16 @@ internal static partial class BcCodec
         palette[1] = b;
         palette[6] = 0;
         palette[7] = 255;
-        int steps = a > b ? 7 : 5;
-        for (int i = 1; i < steps; i++)
-            palette[i + 1] = (byte)(((steps - i) * a + i * b + (precise ? steps / 2 : 0)) / steps);
+        if (a > b)
+        {
+            for (int i = 1; i < 7; i++)
+                palette[i + 1] = (byte)(((7 - i) * a + i * b + (precise ? 3 : 0)) / 7);
+        }
+        else
+        {
+            for (int i = 1; i < 5; i++)
+                palette[i + 1] = (byte)(((5 - i) * a + i * b + (precise ? 2 : 0)) / 5);
+        }
     }
 
     private static void DecodeChannel(ReadOnlySpan<byte> block, Span<byte> output, bool precise)

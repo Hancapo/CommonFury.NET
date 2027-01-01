@@ -1,5 +1,8 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using CommonFury.Binary;
 using CommonFury.Hashing;
 using CommonFury.Numerics;
@@ -61,6 +64,7 @@ internal static class PngCodec
         ReadOnlySpan<byte> palette = default, transparency = default;
         int width = 0, height = 0, depth = 0, type = 0, channels = 0, interlace = 0, length = 0;
         using var data = new MemoryStream();
+        ReadOnlySpan<byte> singleChunk = default;
         bool ended = false;
         while (true)
         {
@@ -85,16 +89,26 @@ internal static class PngCodec
             else if (tag.SequenceEqual("IDAT"u8))
             {
                 Require(!ended && (type != 3 || !palette.IsEmpty), "Invalid PNG data order.");
-                data.Write(bytes);
+                if (data.Length == 0 && singleChunk.IsEmpty)
+                    singleChunk = bytes;
+                else
+                {
+                    if (!singleChunk.IsEmpty)
+                    {
+                        data.Write(singleChunk);
+                        singleChunk = default;
+                    }
+                    data.Write(bytes);
+                }
             }
             else if (tag.SequenceEqual("IEND"u8))
             {
-                Require(size == 0 && data.Length >= 6, "Missing PNG data.");
+                Require(size == 0 && (data.Length >= 6 || singleChunk.Length >= 6), "Missing PNG data.");
                 break;
             }
             else
             {
-                ended |= data.Length != 0;
+                ended |= data.Length != 0 || !singleChunk.IsEmpty;
                 if (tag.SequenceEqual("PLTE"u8))
                 {
                     Require(!ended && palette.IsEmpty && size is > 0 and <= 768 && size % 3 == 0, "Invalid PNG palette.");
@@ -110,10 +124,18 @@ internal static class PngCodec
                     Require((tag[0] & 32) != 0, "Unknown critical PNG chunk.");
             }
         }
+#if NET11_0_OR_GREATER
+        // ZLibDecoder verifies Adler-32 and reports the exact end of the frame.
+        using var z = new ZLibDecoder();
+        ReadOnlySpan<byte> remaining = singleChunk.IsEmpty ? data.GetBuffer().AsSpan(0, (int)data.Length) : singleChunk;
+        OperationStatus status = OperationStatus.DestinationTooSmall;
+#else
+        if (!singleChunk.IsEmpty) data.Write(singleChunk);
         data.Position = 0;
         using var z = new ZLibStream(data, CompressionMode.Decompress);
-        var output = new byte[length];
         uint adler = 1;
+#endif
+        var output = new byte[length];
         ReadOnlySpan<byte> passes = [0, 0, 8, 8, 4, 0, 8, 8, 0, 4, 4, 8, 2, 0, 4, 4, 0, 2, 2, 4, 1, 0, 2, 2, 0, 1, 1, 2, 0, 0, 1, 1];
         Span<ushort> samples = stackalloc ushort[4];
         int bits = channels * depth;
@@ -129,8 +151,15 @@ internal static class PngCodec
             var previous = new byte[pitch + 1];
             for (int y = top; y < height; y += dy)
             {
+#if NET11_0_OR_GREATER
+                Require(status == OperationStatus.DestinationTooSmall, "Missing PNG scanline.");
+                status = z.Decompress(remaining, row, out int consumed, out int written);
+                Require(written == row.Length, "Truncated PNG scanline.");
+                remaining = remaining[consumed..];
+#else
                 z.ReadExactly(row);
                 adler = Checksums.Adler32(row, adler);
+#endif
                 Unfilter(row.AsSpan(1), previous.AsSpan(1), (bits + 7) / 8, row[0]);
                 if (type == 6 && depth == 8 && dx == 1)
                 {
@@ -175,8 +204,18 @@ internal static class PngCodec
                 (row, previous) = (previous, row);
             }
         }
+#if NET11_0_OR_GREATER
+        if (status == OperationStatus.DestinationTooSmall)
+        {
+            status = z.Decompress(remaining, stackalloc byte[1], out int consumed, out int written);
+            Require(written == 0, "Extra PNG scanlines.");
+            remaining = remaining[consumed..];
+        }
+        Require(status == OperationStatus.Done && remaining.IsEmpty, "Invalid PNG compressed size or checksum.");
+#else
         Require(z.ReadByte() == -1 && adler == BinaryPrimitives.ReadUInt32BigEndian(data.GetBuffer().AsSpan((int)data.Length - 4)),
             "Invalid PNG decompressed size or checksum.");
+#endif
         return RgbaImage.FromOwned(width, height, output);
     }
 
@@ -197,6 +236,33 @@ internal static class PngCodec
                 row[i] += previous[i];
             return;
         }
+        if (stride == 4 && Vector128.IsHardwareAccelerated)
+        {
+            // Reconstruct RGBA in parallel, carrying only the previous pixel.
+            var pixels = MemoryMarshal.Cast<byte, uint>(row);
+            var above = MemoryMarshal.Cast<byte, uint>(previous);
+            var left = Vector128<short>.Zero;
+            var corner = left;
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                var up = Vector128.WidenLower(Vector128.CreateScalar(above[i]).AsByte()).AsInt16();
+                var residual = Vector128.WidenLower(Vector128.CreateScalar(pixels[i]).AsByte()).AsInt16();
+                var sum = left + up;
+                var prediction = sum >> 1;
+                if (filter == 4)
+                {
+                    var lo = Vector128.Min(left, up);
+                    var hi = Vector128.Max(left, up);
+                    var limit = corner + corner + corner - sum;
+                    prediction = Vector128.ConditionalSelect(Vector128.LessThanOrEqual(limit, lo), hi,
+                        Vector128.ConditionalSelect(Vector128.GreaterThanOrEqual(limit, hi), lo, corner));
+                }
+                left = (prediction + residual) & Vector128.Create((short)255);
+                pixels[i] = Vector128.Narrow(left, Vector128<short>.Zero).AsUInt32()[0];
+                corner = up;
+            }
+            return;
+        }
         for (int i = 0; i < row.Length; i++)
         {
             int a = i < stride ? 0 : row[i - stride], b = previous[i], c = i < stride ? 0 : previous[i - stride];
@@ -207,7 +273,9 @@ internal static class PngCodec
 
     private static int Paeth(int a, int b, int c)
     {
-        int da = Math.Abs(b - c), db = Math.Abs(a - c), dc = Math.Abs(a + b - 2 * c);
-        return da <= db && da <= dc ? a : db <= dc ? b : c;
+        // The diagonal wins only in the middle third of the interval between left and up.
+        int lo = Math.Min(a, b), hi = Math.Max(a, b);
+        int threshold = 3 * c - a - b;
+        return threshold <= lo ? hi : threshold >= hi ? lo : c;
     }
 }

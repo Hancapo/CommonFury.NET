@@ -60,8 +60,12 @@ internal static class ImageResampler
                         for (int j = from; j < to; j++)
                         {
                             if (lineBuffer != null)
+                            {
                                 for (int k = 0; k < n; k++)
                                     lineBuffer[k] = Load(source[((j * line + k * step) * stride)..], floatChannels, srgb);
+                                first.Apply(lineBuffer.AsSpan(0, n), temp.AsSpan(j * pitch, count));
+                                continue;
+                            }
                             for (int i = 0; i < count; i++)
                             {
                                 var kernel = first.At(i);
@@ -74,8 +78,7 @@ internal static class ImageResampler
                                     if (weight == 0)
                                         continue;
                                     int index = Math.Clamp(k, 0, n - 1);
-                                    var value = lineBuffer != null ? lineBuffer[index]
-                                        : Load(source[((j * line + index * step) * stride)..], floatChannels, srgb);
+                                    var value = Load(source[((j * line + index * step) * stride)..], floatChannels, srgb);
                                     sum += value * weight;
                                     total += weight;
                                 }
@@ -89,37 +92,117 @@ internal static class ImageResampler
                             ArrayPool<Vector4>.Shared.Return(lineBuffer);
                     }
                 });
-                TextureCodec.ForBatches(v, (long)count * Math.Max(v, m), parallel, (from, to) =>
-                {
-                    Span<float> weights = stackalloc float[256];
-                    for (int j = from; j < to; j++)
-                    {
-                        var kernel = new Kernel(m, v, j, options.Filter);
-                        int taps = kernel.Last - kernel.First + 1;
-                        if (taps <= weights.Length)
-                            for (int k = 0; k < taps; k++)
-                                weights[k] = kernel.Weight(kernel.First + k);
-                        for (int i = 0; i < count; i++)
-                        {
-                            Vector4 sum = default;
-                            float total = 0;
-                            for (int k = kernel.First; k <= kernel.Last; k++)
-                            {
-                                float weight = taps <= weights.Length ? weights[k - kernel.First] : kernel.Weight(k);
-                                if (weight == 0)
-                                    continue;
-                                sum += temp[Math.Clamp(k, 0, m - 1) * pitch + i] * weight;
-                                total += weight;
-                            }
-                            int index = vertical ? (start + i) * w + j : j * w + start + i;
-                            Store(result.AsSpan(index * stride), sum / total, floatChannels, srgb);
-                        }
-                    }
-                });
+                Finish(temp, 0, result, m, v, count, pitch, start, vertical, w, options, floatChannels, parallel);
             }
         }
         finally { ArrayPool<Vector4>.Shared.Return(temp); }
         return result;
+    }
+
+    // Share each decoded row across mip levels when all the horizontal passes
+    // fit in the same scratch budget as one resize. Keep the original pass order.
+    internal static void ResizeChain(RgbaImage image, RgbaImage[] images, TextureMip[] layout,
+        ImageResizeOptions options, ParallelOptions parallel)
+    {
+        images[0] = image;
+        if (images.Length == 1)
+            return;
+        int width = image.Width, height = image.Height;
+        long size = 0;
+        bool share = images.Length > 2 && width <= 65536 && options.Filter != ImageFilter.Point;
+        for (int i = 1; i < images.Length; i++)
+        {
+            size += (long)layout[i].Width * height;
+            share &= (long)width * layout[i].Height >= (long)height * layout[i].Width;
+        }
+        if (!share || size > 1 << 20)
+        {
+            for (int i = 1; i < images.Length; i++)
+                images[i] = image.Resize(layout[i].Width, layout[i].Height, options, parallel.MaxDegreeOfParallelism);
+            return;
+        }
+
+        var filters = new Filter[images.Length - 1];
+        var temp = ArrayPool<Vector4>.Shared.Rent((int)size);
+        try
+        {
+            for (int i = 1; i < images.Length; i++)
+                filters[i - 1] = new Filter(width, layout[i].Width, 0, layout[i].Width, options.Filter);
+            TextureCodec.ForBatches(height, size, parallel, (from, to) =>
+            {
+                var row = ArrayPool<Vector4>.Shared.Rent(width);
+                try
+                {
+                    for (int y = from; y < to; y++)
+                    {
+                        var source = image.Pixels[(y * width * 4)..];
+                        for (int x = 0; x < width; x++)
+                            row[x] = Load(source[(4 * x)..], 0, options.ColorSpace == ImageColorSpace.Srgb);
+                        int offset = 0;
+                        for (int i = 1; i < images.Length; i++)
+                        {
+                            int w = layout[i].Width;
+                            filters[i - 1].Apply(row.AsSpan(0, width), temp.AsSpan(offset + y * w, w));
+                            offset += height * w;
+                        }
+                    }
+                }
+                finally { ArrayPool<Vector4>.Shared.Return(row); }
+            });
+            int start = 0;
+            for (int i = 1; i < images.Length; i++)
+            {
+                int w = layout[i].Width, h = layout[i].Height;
+                var result = new byte[RgbaImage.ByteCount(w, h)];
+                Finish(temp, start, result, height, h, w, w, 0, false, w, options, 0, parallel);
+                images[i] = RgbaImage.FromOwned(w, h, result);
+                start += height * w;
+            }
+        }
+        finally
+        {
+            foreach (var filter in filters)
+                filter?.Dispose();
+            ArrayPool<Vector4>.Shared.Return(temp);
+        }
+    }
+
+    private static void Finish(Vector4[] temp, int offset, byte[] result, int m, int v, int count, int pitch,
+        int start, bool vertical, int w, ImageResizeOptions options, int floatChannels, ParallelOptions parallel)
+    {
+        int stride = Math.Max(1, floatChannels) * 4;
+        bool srgb = options.ColorSpace == ImageColorSpace.Srgb;
+        TextureCodec.ForBatches(v, (long)count * Math.Max(v, m), parallel, (from, to) =>
+        {
+            // Work across contiguous rows so each tap and its clamped offset
+            // are calculated once for a whole group of output pixels.
+            Span<Vector4> sums = stackalloc Vector4[256];
+            for (int j = from; j < to; j++)
+            {
+                var kernel = new Kernel(m, v, j, options.Filter);
+                for (int first = 0; first < count; first += sums.Length)
+                {
+                    var group = sums[..Math.Min(sums.Length, count - first)];
+                    group.Clear();
+                    float total = 0;
+                    for (int k = kernel.First; k <= kernel.Last; k++)
+                    {
+                        float weight = kernel.Weight(k);
+                        if (weight == 0)
+                            continue;
+                        var row = temp.AsSpan(offset + Math.Clamp(k, 0, m - 1) * pitch + first, group.Length);
+                        for (int i = 0; i < group.Length; i++)
+                            group[i] += row[i] * weight;
+                        total += weight;
+                    }
+                    for (int i = 0; i < group.Length; i++)
+                    {
+                        int index = vertical ? (start + first + i) * w + j : j * w + start + first + i;
+                        Store(result.AsSpan(index * stride), group[i] / total, floatChannels, srgb);
+                    }
+                }
+            }
+        });
     }
 
     private sealed class Filter : IDisposable
@@ -142,6 +225,26 @@ internal static class ImageResampler
                 var kernel = kernels[i] = new Kernel(size, target, start + i, filter);
                 for (int k = kernel.First; k <= kernel.Last; k++)
                     weights[i * pitch + k - kernel.First] = kernel.Weight(k);
+            }
+        }
+
+        internal void Apply(ReadOnlySpan<Vector4> row, Span<Vector4> output)
+        {
+            for (int i = 0; i < output.Length; i++)
+            {
+                var kernel = At(i);
+                var weights = Weights(i);
+                float total = 0;
+                Vector4 sum = default;
+                for (int k = kernel.First; k <= kernel.Last; k++)
+                {
+                    float weight = weights.IsEmpty ? kernel.Weight(k) : weights[k - kernel.First];
+                    if (weight == 0)
+                        continue;
+                    sum += row[Math.Clamp(k, 0, row.Length - 1)] * weight;
+                    total += weight;
+                }
+                output[i] = sum / total;
             }
         }
 
