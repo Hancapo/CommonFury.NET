@@ -7,6 +7,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="CommonFury.HashCollider.Tests" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../CommonFury/CommonFury.csproj" />
     <PackageReference Include="Vortice.Direct3D12" Version="3.8.3" />

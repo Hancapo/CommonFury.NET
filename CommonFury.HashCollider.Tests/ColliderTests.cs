@@ -279,6 +279,25 @@ public sealed class ColliderTests
         Assert.InRange(progress.Values.Count, 0, 2);
     }
 
+    [Fact]
+    public async Task OneListCanFillSeveralPositionsBesideAnother()
+    {
+        string[] words = ["data", "file", "name"];
+        HashQuery Query(params IReadOnlyList<string>[] dictionaries) => new()
+        {
+            Targets = [Jenkins.HashCaseSensitive("handlingDatafile")], Mask = "?w?w?w", Dictionaries = dictionaries, CaseSensitive = true
+        };
+        int Size(HashQuery query) => SearchMask.Create(query, 1, true, new Dictionary<string, ulong>(), default).Single().Pack(default).Length;
+        var shared = Query(["handling"], words, words);
+        // The list goes to the GPU once, however many positions it fills.
+        Assert.True(Size(shared) < Size(Query(["handling"], words, [.. words])));
+
+        using var gpu = Open();
+        var token = TestContext.Current.CancellationToken;
+        var query = new HashQuery { Targets = shared.Targets, Mask = "?w?w?w", Dictionaries = [["handling"], ["Data"], words], CaseSensitive = true };
+        Assert.Equal("handlingDatafile", (await gpu.SearchAsync(query, token).SingleAsync(token)).Name);
+    }
+
     private sealed class ProgressLog : IProgress<HashProgress>
     {
         public List<HashProgress> Values { get; } = [];
