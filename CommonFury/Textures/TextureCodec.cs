@@ -147,7 +147,8 @@ public static partial class TextureCodec
         if (length > RgbaImage.DefaultMaximumBytes)
             throw new InvalidDataException("Decoded image exceeds the supported allocation limit.");
         var encoded = surface.GetEncodedSlice(mipLevel, arrayIndex, face, depthSlice);
-        var pixels = new byte[length];
+        // Every byte is written below.
+        var pixels = GC.AllocateUninitializedArray<byte>(length);
         if (PixelCodec.Supports(surface.Format))
             PixelCodec.Decode(encoded.Span, surface.Format, pixels);
         else

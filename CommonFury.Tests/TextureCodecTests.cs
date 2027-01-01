@@ -335,6 +335,29 @@ public sealed class TextureCodecTests
         Assert.Throws<ArgumentOutOfRangeException>(() => image.Write(quality: 0));
     }
 
+    // Made with one pixel at a time: resizing them in groups must not change a byte.
+    [Theory]
+    [InlineData(ImageColorSpace.Linear, "72B1BCE8346C1B7B54D6C9AE05EF9AC9")]
+    [InlineData(ImageColorSpace.Srgb, "6975CC6287B09568A88F30CC36ADA9AB")]
+    public void ResizesToTheSameBytesWhateverTheShape(ImageColorSpace space, string expected)
+    {
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var random = new Random(5);
+        foreach (var (width, height) in new[] { (1, 1), (3, 5), (17, 64), (128, 128), (300, 7), (57, 130) })
+            foreach (int alpha in new[] { 255, 0, -1 })
+            {
+                var pixels = new byte[width * height * 4];
+                random.NextBytes(pixels);
+                for (int i = 3; alpha >= 0 && i < pixels.Length; i += 4)
+                    pixels[i] = (byte)alpha;
+                var image = new RgbaImage(width, height, pixels);
+                foreach (var (w, h) in new[] { (1, 1), (4, 4), (96, 96), (width, 31), (40, height), (5, 260) })
+                    foreach (var filter in Enum.GetValues<ImageFilter>())
+                        hash.AppendData(image.Resize(w, h, new ImageResizeOptions(filter, space)).Pixels);
+            }
+        Assert.Equal(expected, Convert.ToHexString(hash.GetHashAndReset())[..32]);
+    }
+
     [Fact]
     public void SaveWritesAReadableFile()
     {
