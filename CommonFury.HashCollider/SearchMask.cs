@@ -16,10 +16,15 @@ internal sealed class SearchMask
     internal BigInteger Right { get; }
     internal BigInteger Total { get; }
     internal int Longest { get; }
+    internal int Generated { get; private init; }
 
-    private SearchMask(string[][] columns, int targets, bool joaat)
+    /// <summary>How many equal runs of Left to advance together. A forward scan would otherwise finish one suffix before the next.</summary>
+    internal int Runs { get; }
+
+    private SearchMask(string[][] columns, int targets, bool joaat, int suffixes = 1)
     {
         this.columns = columns;
+        Runs = suffixes;
         Total = BigInteger.One;
         var sizes = new Dictionary<string[], int>();
         foreach (string[] column in columns)
@@ -63,6 +68,9 @@ internal sealed class SearchMask
             left *= column.Length;
             right = next;
         }
+        // The right side of a join already changes suffix with every candidate.
+        if (Join)
+            Runs = 1;
     }
 
     internal static IEnumerable<SearchMask> Create(HashQuery query, int targetCount, bool joaat,
@@ -100,26 +108,48 @@ internal sealed class SearchMask
             return values;
         }
 
-        string prefix = Normalize(query.Prefix), suffix = Normalize(query.Suffix);
+        string[] Affixes(IReadOnlyList<string> values)
+        {
+            ArgumentNullException.ThrowIfNull(values);
+            return values.Count == 0 ? [""] : [.. values.Select(Normalize).Distinct(StringComparer.Ordinal)];
+        }
+
+        // The alternatives are a column of the mask, so each batch tries all of them.
+        static void AddAffixes(List<string[]> columns, string[] values)
+        {
+            if (values is not [""])
+                columns.Add(values);
+        }
+
+        string[] prefixes = Affixes(query.Prefixes), suffixes = Affixes(query.Suffixes);
         var parts = new List<string[]>();
-        if (prefix.Length > 0)
-            parts.Add([prefix]);
         if (query.PatternRounds == 0 && query.Mask is null && query.Dictionaries.Count == 0)
         {
             string[] chars = Alphabet(query.Alphabet);
-            int fixedBytes = Utf8.GetByteCount(prefix) + Utf8.GetByteCount(suffix);
-            for (int n = Math.Max(0, query.MinLength - fixedBytes); n <= query.MaxLength - fixedBytes; n++)
+            int shortest = prefixes.Min(Utf8.GetByteCount) + suffixes.Min(Utf8.GetByteCount);
+            int longest = prefixes.Max(Utf8.GetByteCount) + suffixes.Max(Utf8.GetByteCount);
+            for (int n = Math.Max(0, query.MinLength - longest); n <= query.MaxLength - shortest; n++)
             {
                 token.ThrowIfCancellationRequested();
-                var range = new List<string[]>(parts);
+                // Leave out the affixes that can't give a name of an allowed length with this many characters.
+                string[] Fitting(string[] values, string[] others) => [.. values.Where(value => others.Any(other =>
+                {
+                    int bytes = n + Utf8.GetByteCount(value) + Utf8.GetByteCount(other);
+                    return bytes >= query.MinLength && bytes <= query.MaxLength;
+                }))];
+                string[] before = Fitting(prefixes, suffixes), after = Fitting(suffixes, prefixes);
+                if (before.Length == 0)
+                    continue;
+                var range = new List<string[]>();
+                AddAffixes(range, before);
                 for (int i = 0; i < n; i++)
                     range.Add(chars);
-                if (suffix.Length > 0)
-                    range.Add([suffix]);
-                yield return new SearchMask([.. range], targetCount, joaat);
+                AddAffixes(range, after);
+                yield return new SearchMask([.. range], targetCount, joaat, after.Length) { Generated = n };
             }
             yield break;
         }
+        AddAffixes(parts, prefixes);
 
         string mask = query.Mask ?? "?w";
         if (mask.Length > 8192)
@@ -156,7 +186,7 @@ internal sealed class SearchMask
         if (query.PatternRounds != 0)
         {
             if (query.PatternRounds is < 1 or > 64 || query.PatternBudget < 1 || query.Mask != null ||
-                query.Dictionaries.Count != 1 || prefix.Length + suffix.Length != 0)
+                query.Dictionaries.Count != 1 || prefixes is not [""] || suffixes is not [""])
                 throw new ArgumentException("Pattern search requires one dictionary, 1 to 64 rounds, a positive budget and no mask or affixes.");
 
             foreach (string[] batch in NamePatterns.Batches(Dictionary(), matches, query, token))
@@ -190,11 +220,10 @@ internal sealed class SearchMask
         }
         if (query.Dictionaries.Count != words && !(query.Dictionaries.Count == 1 && words > 0))
             throw new ArgumentException("Unused dictionary.");
-        if (suffix.Length > 0)
-            parts.Add([suffix]);
+        AddAffixes(parts, suffixes);
         if (parts.Count > 4096)
             throw new ArgumentException("A mask may contain at most 4096 positions.");
-        yield return new SearchMask([.. parts], targetCount, joaat);
+        yield return new SearchMask([.. parts], targetCount, joaat, suffixes.Length);
     }
 
     // Shared dictionaries occupy one range regardless of how many times they appear.

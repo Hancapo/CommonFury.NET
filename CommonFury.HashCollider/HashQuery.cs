@@ -6,8 +6,9 @@ public enum ColliderAlgorithm { Joaat, Murmur64 }
 /// <summary>A verified spelling. A matching hash alone does not establish the original name.</summary>
 public readonly record struct HashMatch(ulong Hash, string Name);
 
-/// <summary>Candidate slots covered in the current mask, before length filtering and deduplication.</summary>
-public readonly record struct HashProgress(int MaskIndex, System.Numerics.BigInteger Completed, System.Numerics.BigInteger Total);
+/// <summary>Candidate slots covered in the current mask, before length filtering and deduplication.
+/// Without a mask or dictionary, Generated is how many characters are being generated, without the affixes.</summary>
+public readonly record struct HashProgress(int MaskIndex, System.Numerics.BigInteger Completed, System.Numerics.BigInteger Total, int Generated = 0);
 
 /// <summary>Search inputs borrowed through enumeration. Keep the targets and dictionaries unchanged until it ends.</summary>
 public sealed class HashQuery
@@ -16,14 +17,18 @@ public sealed class HashQuery
     public required IReadOnlyList<ulong> Targets { get; init; }
 
     /// <summary>Use ?w for a word, ?l/?u for letters, ?d for digits, ?h for hex, ?a for identifiers, ?1 for Alphabet and ?? for a question mark.
-    /// Without a mask, searches a supplied dictionary or generates names from Alphabet in increasing length order.</summary>
+    /// Without a mask, searches a supplied dictionary or generates names from Alphabet, one more character at a time.</summary>
     public string? Mask { get; init; }
 
     /// <summary>One shared dictionary or one per ?w, in order. Supply complete names to search a catalog.</summary>
     public IReadOnlyList<IReadOnlyList<string>> Dictionaries { get; init; } = [];
     public string Alphabet { get; init; } = Identifiers;
-    public string Prefix { get; init; } = "";
-    public string Suffix { get; init; } = "";
+
+    /// <summary>Alternatives to put before each name, searched together. Include "" to also try names without one.</summary>
+    public IReadOnlyList<string> Prefixes { get; init; } = [];
+
+    /// <summary>Alternatives to put after each name, searched together. Include "" to also try names without one.</summary>
+    public IReadOnlyList<string> Suffixes { get; init; } = [];
 
     /// <summary>Inclusive UTF-8 byte limits on the complete normalized name, including fixed text and words.</summary>
     public int MinLength { get; init; } = 1;
