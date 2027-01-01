@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using CommonFury.Binary;
 using static CommonFury.Binary.BinaryLayout;
 
@@ -9,7 +11,8 @@ internal static partial class JpegCodec
     {
         private readonly int[] ends = new int[16], offsets = new int[16];
         private readonly byte[] symbols;
-        private readonly ushort[] prefix = new ushort[256];
+        private const int PrefixBits = 11;
+        private readonly int[] prefix = new int[1 << PrefixBits];
 
         internal Huffman(ref BinarySpanReader r)
         {
@@ -23,19 +26,42 @@ internal static partial class JpegCodec
                 Require(code < (2 << i) && total <= 256, "Invalid JPEG Huffman code lengths.");
             }
             symbols = r.ReadBytes(total).ToArray();
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < PrefixBits; i++)
             {
                 int start = i == 0 ? 0 : ends[i - 1] * 2;
                 for (int j = start; j < ends[i]; j++)
-                    prefix.AsSpan(j << (7 - i), 1 << (7 - i)).Fill((ushort)((symbols[j + offsets[i]] << 8) | (i + 1)));
+                {
+                    int width = i + 1;
+                    int symbol = symbols[j + offsets[i]];
+                    int size = symbol & 15;
+                    int suffix = PrefixBits - width;
+                    var entries = prefix.AsSpan(j << suffix, 1 << suffix);
+                    int entry = (symbol << 8) | width;
+                    if (size == 0 || size > suffix)
+                    {
+                        entries.Fill(entry);
+                        continue;
+                    }
+                    // Common codes and their signed magnitude fit in one lookahead.
+                    for (int k = 0; k < entries.Length; k++)
+                        entries[k] = (entry + size) | (Extend(k >> (suffix - size), size) << 16);
+                }
             }
         }
 
-        internal int Decode(ref EntropyReader reader)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int Decode(ref EntropyReader reader, out int magnitude)
         {
-            int entry = prefix[reader.Prefix()];
-            if (entry != 0 && reader.TrySkip(entry & 255))
-                return entry >> 8;
+            int entry = prefix[reader.Prefix(PrefixBits)];
+            magnitude = entry >> 16;
+            if (entry != 0 && reader.TrySkip((byte)entry))
+                return (byte)(entry >> 8);
+            magnitude = 0;
+            return DecodeLong(ref reader);
+        }
+
+        private int DecodeLong(ref EntropyReader reader)
+        {
             int code = 0;
             for (int i = 0; i < 16; i++)
             {
@@ -49,68 +75,100 @@ internal static partial class JpegCodec
 
     private ref struct EntropyReader(ReadOnlySpan<byte> input)
     {
-        private BinarySpanReader reader = new(input);
-        private int bits, pending;
-        internal int Position => reader.Position;
+        private readonly ReadOnlySpan<byte> data = input;
+        private int offset, pending;
+        // Keep the next code at the high end for a fixed-width prefix lookup.
+        private ulong bits;
+        internal readonly int Position => offset;
 
-        // Pad short prefixes without consuming a marker or a stuffed 0xff.
-        internal int Prefix()
+        // Stop lookahead at markers. A stuffed FF 00 represents one entropy byte.
+        private void Refill()
         {
-            if (pending < 8 && reader.Remaining > 0)
+            while (pending <= 24 && offset < data.Length)
             {
-                int value = reader.ReadByte();
-                if (value == 255)
-                    reader.Seek(reader.Position - 1);
-                else
+                if (data.Length - offset >= 4)
                 {
-                    bits = (bits << 8) | value;
-                    pending += 8;
+                    uint word = BinaryPrimitives.ReadUInt32BigEndian(data[offset..]);
+                    uint inverted = ~word;
+                    if (((inverted - 0x01010101u) & word & 0x80808080u) == 0)
+                    {
+                        bits |= (ulong)word << (32 - pending);
+                        offset += 4;
+                        pending += 32;
+                        return;
+                    }
                 }
+                byte b = data[offset];
+                if (b == 255)
+                {
+                    if (offset + 1 == data.Length || data[offset + 1] != 0)
+                        break;
+                    offset++;
+                }
+                bits |= (ulong)b << (56 - pending);
+                offset++;
+                pending += 8;
             }
-            return (pending >= 8 ? bits >> (pending - 8) : bits << (8 - pending)) & 255;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int Prefix(int width)
+        {
+            if (pending < width)
+                Refill();
+            return (int)(bits >> (64 - width));
         }
 
         internal bool TrySkip(int count)
         {
             if (count > pending)
                 return false;
+            bits <<= count;
             pending -= count;
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal int Bits(int n)
         {
-            while (pending < n)
+            if (pending < n)
             {
-                int b = reader.ReadByte();
-                if (b == 255)
-                    Require(reader.ReadByte() == 0, "Premature end of JPEG scan.");
-                bits = (bits << 8) | b;
-                pending += 8;
+                Refill();
+                Require(pending >= n, "Premature end of JPEG scan.");
             }
+            int value = n == 0 ? 0 : (int)(bits >> (64 - n));
+            bits <<= n;
             pending -= n;
-            return (bits >> pending) & ((1 << n) - 1);
+            return value;
         }
 
         internal int Signed(int n)
         {
             if (n == 0)
                 return 0;
-            int value = Bits(n);
-            return value < (1 << (n - 1)) ? value + 1 - (1 << n) : value;
+            return Extend(Bits(n), n);
         }
+
+        internal readonly void RequireEnd() => Require(pending < 8, "Unused JPEG entropy bytes.");
 
         internal void Restart(int index)
         {
+            Require(pending < 8, "Unused JPEG entropy bytes before restart.");
+            bits = 0;
             pending = 0;
-            Require(reader.ReadByte() == 255, "Missing JPEG restart marker.");
+            Require(offset < data.Length && data[offset++] == 255, "Missing JPEG restart marker.");
             int b;
             do
-                b = reader.ReadByte();
+            {
+                Require(offset < data.Length, "Truncated JPEG restart marker.");
+                b = data[offset++];
+            }
             while (b == 255);
             Require(b == 208 + (index & 7), "Unexpected JPEG restart marker.");
         }
     }
+
+    private static int Extend(int value, int n) => value < (1 << (n - 1)) ? value + 1 - (1 << n) : value;
 
     private static int Scan(ref BinarySpanReader r, ReadOnlySpan<byte> input, Component[] components,
         Huffman?[] tables, int[][] quantizers, int width, int height, int maxH, int maxV, bool progressive, int restart)
@@ -171,9 +229,9 @@ internal static partial class JpegCodec
                             {
                                 if (high == 0)
                                 {
-                                    int bits = tables[c.Dc]!.Decode(ref reader);
+                                    int bits = tables[c.Dc]!.Decode(ref reader, out int diff);
                                     Require(bits <= 11, "Invalid JPEG DC size.");
-                                    c.Prediction += reader.Signed(bits);
+                                    c.Prediction += diff != 0 ? diff : reader.Signed(bits);
                                     block[0] = checked((short)(c.Prediction << low));
                                 }
                                 else
@@ -185,6 +243,7 @@ internal static partial class JpegCodec
                 }
             }
         Require(eob == 0, "JPEG run exceeds scan length.");
+        reader.RequireEnd();
         return reader.Position;
     }
 
@@ -194,7 +253,7 @@ internal static partial class JpegCodec
         int step = 1 << low;
         while (k <= last && eob == 0)
         {
-            int code = table.Decode(ref reader);
+            int code = table.Decode(ref reader, out int magnitude);
             int zeros = code >> 4, size = code & 15;
             if (size == 0 && zeros < 15)
             {
@@ -203,7 +262,14 @@ internal static partial class JpegCodec
                 break;
             }
             Require(size <= (refine ? 1 : 10), "Invalid JPEG AC size.");
-            int value = reader.Signed(size) * step;
+            int value = (magnitude != 0 ? magnitude : reader.Signed(size)) * step;
+            if (!refine)
+            {
+                k += zeros;
+                Require(k <= last, "JPEG coefficient run exceeds block.");
+                block[k++] = checked((short)value);
+                continue;
+            }
             // Existing nonzero coefficients take refinement bits but don't consume the zero run.
             while (k <= last)
             {

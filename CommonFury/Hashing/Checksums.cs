@@ -32,8 +32,20 @@ public static class Checksums
     public static uint Crc32(ReadOnlySpan<byte> data)
     {
         uint crc = uint.MaxValue;
+        // Each slice includes the contribution of the zero bytes following that byte.
+        var table = Crc32Table;
+        while (data.Length >= 8)
+        {
+            uint a = crc ^ BinaryPrimitives.ReadUInt32LittleEndian(data);
+            uint b = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+            crc = table[1792 + (byte)a] ^ table[1536 + (byte)(a >> 8)] ^
+                table[1280 + (byte)(a >> 16)] ^ table[1024 + (a >> 24)] ^
+                table[768 + (byte)b] ^ table[512 + (byte)(b >> 8)] ^
+                table[256 + (byte)(b >> 16)] ^ table[b >> 24];
+            data = data[8..];
+        }
         foreach (byte value in data)
-            crc = Crc32Table[(byte)crc ^ value] ^ (crc >> 8);
+            crc = table[(byte)crc ^ value] ^ (crc >> 8);
         return ~crc;
     }
 
@@ -41,13 +53,18 @@ public static class Checksums
 
     private static uint[] BuildCrc32Table()
     {
-        var table = new uint[256];
+        var table = new uint[8 * 256];
         for (uint i = 0; i < 256; i++)
         {
             uint crc = i;
             for (int bit = 0; bit < 8; bit++)
                 crc = (crc & 1) != 0 ? 0xEDB88320 ^ (crc >> 1) : crc >> 1;
             table[i] = crc;
+        }
+        for (int i = 256; i < table.Length; i++)
+        {
+            uint previous = table[i - 256];
+            table[i] = table[(byte)previous] ^ (previous >> 8);
         }
         return table;
     }

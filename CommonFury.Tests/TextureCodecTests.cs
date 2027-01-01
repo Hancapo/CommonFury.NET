@@ -68,6 +68,82 @@ public sealed class TextureCodecTests
         Assert.Equal(rgba, TextureCodec.Decode(surface).Pixels.ToArray());
     }
 
+    [Theory]
+    [InlineData(257, 257, ImageFilter.Mitchell)]
+    [InlineData(128, 64, ImageFilter.Mitchell)]
+    [InlineData(65, 128, ImageFilter.Mitchell)]
+    [InlineData(256, 256, ImageFilter.Point)]
+    public void MipsMatchIndependentResizesOfTheOriginal(int width, int height, ImageFilter filter)
+    {
+        var pixels = new byte[width * height * 4];
+        new Random(41).NextBytes(pixels);
+        var image = new RgbaImage(width, height, pixels);
+        foreach (var format in new[] { TextureFormat.R8G8B8A8Unorm, TextureFormat.R8G8B8A8UnormSrgb })
+        {
+            var options = new TextureEncodingOptions { Format = format, MipFilter = filter };
+            var surface = TextureCodec.Encode(image, options);
+            for (int level = 1; level < surface.MipCount; level++)
+            {
+                TextureMip mip = surface.Mips[level];
+                var expected = image.Resize(mip.Width, mip.Height, options.MipResizeOptions);
+                Assert.True(expected.Pixels.SequenceEqual(surface.GetEncodedSlice(level).Span));
+            }
+        }
+    }
+
+    [Fact]
+    public void ChannelSearchMatchesScalarPaletteScoringAtEveryRange()
+    {
+        // One block for each possible nonzero range with both endpoints inside (0, 255).
+        var pixels = new byte[253 * 64];
+        var random = new Random(52);
+        for (int range = 1; range <= 253; range++)
+        {
+            int min = random.Next(1, 255 - range);
+            for (int i = 0; i < 16; i++)
+            {
+                int offset = (i / 4 * 253 + range - 1) * 16 + i % 4 * 4;
+                pixels[offset] = (byte)(min + (i == 0 ? 0 : i == 1 ? range : random.Next(range + 1)));
+            }
+        }
+        var image = new RgbaImage(253 * 4, 4, pixels);
+        for (int effort = 0; effort <= 4; effort++)
+        {
+            var surface = TextureCodec.Encode(image, new() { Format = TextureFormat.BC4Unorm, GenerateMipmaps = false, Quality = effort / 4f });
+            for (int n = 0; n < 253; n++)
+            {
+                int min = pixels[n * 16], max = pixels[n * 16 + 4];
+                int best = int.MaxValue;
+                ulong expected = 0;
+                for (int pass = 0; pass <= effort; pass++)
+                {
+                    int a = pass == 1 ? min : Math.Max(min, max - pass);
+                    int b = pass == 1 ? max : Math.Min(max, min + pass);
+                    int[] palette = [a, b, 0, 0, 0, 0, 0, 255];
+                    int steps = a > b ? 7 : 5;
+                    for (int k = 1; k < steps; k++)
+                        palette[k + 1] = ((steps - k) * a + k * b + steps / 2) / steps;
+                    int error = 0;
+                    ulong bits = (uint)(a | b << 8);
+                    for (int i = 0; i < 16; i++)
+                    {
+                        int sample = pixels[(i / 4 * 253 + n) * 16 + i % 4 * 4];
+                        int index = 0;
+                        for (int k = 1; k < 8; k++)
+                            if (Math.Abs(sample - palette[k]) < Math.Abs(sample - palette[index]))
+                                index = k;
+                        int delta = palette[index] - sample;
+                        error += delta * delta;
+                        bits |= (ulong)index << (16 + i * 3);
+                    }
+                    if (error < best)
+                        (best, expected) = (error, bits);
+                }
+                Assert.Equal(expected, BinaryPrimitives.ReadUInt64LittleEndian(surface.Data.Span[(8 * n)..]));
+            }
+        }
+    }
+
     public static TheoryData<TextureFormat, Bc1AlphaMode, float> ParallelCases()
     {
         var cases = new TheoryData<TextureFormat, Bc1AlphaMode, float>();

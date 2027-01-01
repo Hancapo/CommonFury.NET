@@ -12,36 +12,45 @@ internal static partial class BcCodec
     {
         if (format is TextureFormat.BC4Unorm or TextureFormat.BC5Unorm)
         {
-            EncodeChannel(tile, block, true, options.Quality);
+            EncodeChannel(tile, 0, block, true, options.Quality);
             if (format == TextureFormat.BC5Unorm)
-                EncodeChannel(tile[1..], block[8..], true, options.Quality);
+                EncodeChannel(tile, 1, block[8..], true, options.Quality);
             return;
         }
         if (format == TextureFormat.BC2Unorm)
             for (int i = 0; i < 8; i++)
                 block[i] = (byte)(PixelMath.Quantize(tile[i * 8 + 3], 15) | PixelMath.Quantize(tile[i * 8 + 7], 15) << 4);
         if (format == TextureFormat.BC3Unorm)
-            EncodeChannel(tile[3..], block, false, options.Quality);
+            EncodeChannel(tile, 3, block, false, options.Quality);
 
         Span<Vector4> colors = stackalloc Vector4[16];
         int mask = 0;
-        for (int i = 0; i < 16; i++)
-        {
-            colors[i] = new(tile[i * 4], tile[i * 4 + 1], tile[i * 4 + 2], 0);
-            if (options.Bc1Alpha == Bc1AlphaMode.PunchThrough && tile[4 * i + 3] < 128)
-                mask |= 1 << i;
-        }
         block = block[^8..];
-        if (mask == 65535)
+        Vector4 a, b;
+        bool wide = Vector512.IsHardwareAccelerated && BitConverter.IsLittleEndian && options.Bc1Alpha == Bc1AlphaMode.Opaque;
+        Vector4 sum = default;
+        if (wide)
+            FitOpaque(tile, out a, out b, out sum);
+        else
         {
-            BinaryPrimitives.WriteUInt64LittleEndian(block, 0xffffffff00000000);
-            return;
+            for (int i = 0; i < 16; i++)
+            {
+                colors[i] = new(tile[i * 4], tile[i * 4 + 1], tile[i * 4 + 2], 0);
+                if (options.Bc1Alpha == Bc1AlphaMode.PunchThrough && tile[4 * i + 3] < 128)
+                    mask |= 1 << i;
+            }
+            if (mask == 65535)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(block, 0xffffffff00000000);
+                return;
+            }
+            Fit(colors, mask, out a, out b, rgb8: true);
         }
-        Fit(colors, mask, out var a, out var b);
         Span<byte> bytes = stackalloc byte[16];
         Span<Vector4> palette = stackalloc Vector4[4];
         float best = float.MaxValue;
-        for (int pass = 0; pass <= 1 + (int)(options.Quality * 3); pass++)
+        int lastPass = 1 + (int)(options.Quality * 3);
+        for (int pass = 0; pass <= lastPass; pass++)
         {
             int x = Pack565(a), y = Pack565(b);
             if (x == y && mask == 0)
@@ -54,30 +63,102 @@ internal static partial class BcCodec
             if (mask == 0 ? x < y : x > y)
                 (x, y) = (y, x);
             ColorPalette(x, y, mask != 0, bytes);
-            for (int j = 0; j < 4; j++)
-                palette[j] = new(bytes[4 * j], bytes[4 * j + 1], bytes[4 * j + 2], 0);
-
             var fit = new LeastSquares();
             float error = 0;
             uint indices = 0;
-            for (int i = 0; i < 16; i++)
+            if (wide)
             {
-                int index = 3;
-                if ((mask & (1 << i)) == 0)
+                indices = SelectColors(tile, bytes, sum, out error, ref fit, pass < lastPass);
+            }
+            else
+            {
+                for (int j = 0; j < 4; j++)
+                    palette[j] = new(bytes[4 * j], bytes[4 * j + 1], bytes[4 * j + 2], 0);
+                for (int i = 0; i < 16; i++)
                 {
-                    index = Nearest(colors[i], palette[..(mask == 0 ? 4 : 3)], ref error);
-                    float t = index < 2 ? index : mask != 0 ? .5f : (index - 1) / 3f;
-                    fit.Add(colors[i], t);
+                    int index = 3;
+                    if ((mask & (1 << i)) == 0)
+                    {
+                        index = Nearest(colors[i], palette[..(mask == 0 ? 4 : 3)], ref error);
+                        int steps = mask == 0 ? 3 : 2;
+                        int weight = index == 1 ? steps : Math.Max(0, index - 1);
+                        fit.AddScaled(colors[i], steps - weight, weight, steps);
+                    }
+                    indices |= (uint)index << (2 * i);
                 }
-                indices |= (uint)index << (2 * i);
             }
             if (error >= best)
                 break;
             best = error;
             BinaryPrimitives.WriteUInt64LittleEndian(block, (uint)(x | y << 16) | (ulong)indices << 32);
-            if (!fit.Solve(out a, out b))
+            if (pass == lastPass || !fit.Solve(out a, out b))
                 break;
         }
+    }
+
+    private static void FitOpaque(ReadOnlySpan<byte> tile, out Vector4 a, out Vector4 b, out Vector4 sum)
+    {
+        var pixels = Vector512.Create<byte>(tile).AsInt32();
+        var mask = Vector512.Create(255);
+        var x = Vector512.ConvertToSingle(pixels & mask);
+        var y = Vector512.ConvertToSingle((pixels >>> 8) & mask);
+        var z = Vector512.ConvertToSingle((pixels >>> 16) & mask);
+        sum = new(Vector512.Sum(x), Vector512.Sum(y), Vector512.Sum(z), 0);
+        var mean = sum / 16;
+        x -= Vector512.Create(mean.X);
+        y -= Vector512.Create(mean.Y);
+        z -= Vector512.Create(mean.Z);
+        var lengths = x * x + y * y + z * z;
+        int i = Vector512.IndexOf(lengths, Maximum(lengths));
+        Vector4 axis = new(x[i], y[i], z[i], 0);
+        Vector4 r = new(Vector512.Dot(x, x), Vector512.Dot(x, y), Vector512.Dot(x, z), 0);
+        Vector4 g = new(r.Y, Vector512.Dot(y, y), Vector512.Dot(y, z), 0);
+        Vector4 blue = new(r.Z, g.Z, Vector512.Dot(z, z), 0);
+        axis = ColorAxis(axis, r, g, blue);
+        var projections = x * axis.X + y * axis.Y + z * axis.Z;
+        a = mean - Maximum(-projections) * axis;
+        b = mean + Maximum(projections) * axis;
+    }
+
+    private static float Maximum(Vector512<float> v)
+    {
+        var halves = Vector256.Max(v.GetLower(), v.GetUpper());
+        var pairs = Vector128.Max(halves.GetLower(), halves.GetUpper());
+        pairs = Vector128.Max(pairs, Vector128.Shuffle(pairs, Vector128.Create(2, 3, 0, 1)));
+        return Math.Max(pairs[0], pairs[1]);
+    }
+
+    private static Vector4 ColorAxis(Vector4 axis, Vector4 r, Vector4 g, Vector4 blue)
+    {
+        for (int i = 0; i < 4; i++)
+            axis = (r * axis.X + g * axis.Y + blue * axis.Z) * (1f / 1024);
+        return axis.LengthSquared() > 0 ? Vector4.Normalize(axis) : default;
+    }
+
+    // Compare all 16 texels together. Packing the index below the error keeps
+    // the first palette entry on ties, just like the scalar search.
+    private static uint SelectColors(ReadOnlySpan<byte> tile, ReadOnlySpan<byte> palette, Vector4 sum, out float error, ref LeastSquares fit, bool refine)
+    {
+        var pixels = Vector512.Create<byte>(tile).AsInt32();
+        var mask = Vector512.Create(255);
+        var r = pixels & mask;
+        var g = (pixels >>> 8) & mask;
+        var b = (pixels >>> 16) & mask;
+        var best = Vector512.Create(int.MaxValue);
+        for (int j = 0; j < 4; j++)
+        {
+            var dr = r - Vector512.Create((int)palette[j * 4]);
+            var dg = g - Vector512.Create((int)palette[j * 4 + 1]);
+            var db = b - Vector512.Create((int)palette[j * 4 + 2]);
+            var distance = dr * dr + dg * dg + db * db;
+            best = Vector512.Min(best, (distance << 2) | Vector512.Create(j));
+        }
+        error = Vector512.Sum(best >>> 2);
+        if (refine)
+            fit = LeastSquares.FourColors(r, g, b, sum, best & Vector512.Create(3));
+        var place = Vector512.Create(1, 4, 16, 64, 256, 1024, 4096, 16384,
+            65536, 262144, 1048576, 4194304, 16777216, 67108864, 268435456, 1073741824);
+        return (uint)Vector512.Dot(best & Vector512.Create(3), place);
     }
 
     private static int Pack565(Vector4 v) =>
@@ -85,27 +166,73 @@ internal static partial class BcCodec
 
     private static byte Byte(float value) => (byte)Math.Clamp(value + .5f, 0, 255);
 
-    private static void EncodeChannel(ReadOnlySpan<byte> samples, Span<byte> block, bool precise, float quality)
+    private static void EncodeChannel(ReadOnlySpan<byte> samples, int component, Span<byte> block, bool precise, float quality)
     {
         Span<byte> channel = stackalloc byte[16];
-        byte min = 255, max = 0, innerMin = 255, innerMax = 0;
-        for (int i = 0; i < 16; i++)
+        var pixels = Vector512.Create<byte>(samples).AsUInt32();
+        var shifted = pixels >>> (BitConverter.IsLittleEndian ? component * 8 : 24 - component * 8);
+        var words = Vector256.Narrow(shifted.GetLower(), shifted.GetUpper());
+        var values = Vector128.Narrow(words.GetLower(), words.GetUpper());
+        values.CopyTo(channel);
+        // Reduce the 16 channel values to a minimum and maximum in lane zero.
+        var low = values;
+        var high = values;
+        low = Vector128.Min(low, Vector128.Shuffle(low, Vector128.Create((byte)8) + Vector128<byte>.Indices));
+        high = Vector128.Max(high, Vector128.Shuffle(high, Vector128.Create((byte)8) + Vector128<byte>.Indices));
+        low = Vector128.Min(low, Vector128.Shuffle(low, Vector128.Create((byte)4) + Vector128<byte>.Indices));
+        high = Vector128.Max(high, Vector128.Shuffle(high, Vector128.Create((byte)4) + Vector128<byte>.Indices));
+        low = Vector128.Min(low, Vector128.Shuffle(low, Vector128.Create((byte)2) + Vector128<byte>.Indices));
+        high = Vector128.Max(high, Vector128.Shuffle(high, Vector128.Create((byte)2) + Vector128<byte>.Indices));
+        low = Vector128.Min(low, Vector128.Shuffle(low, Vector128.Create((byte)1) + Vector128<byte>.Indices));
+        high = Vector128.Max(high, Vector128.Shuffle(high, Vector128.Create((byte)1) + Vector128<byte>.Indices));
+        byte min = low[0], max = high[0];
+        if (min == max)
         {
-            byte v = channel[i] = samples[4 * i];
-            min = Math.Min(min, v);
-            max = Math.Max(max, v);
-            if (v != 0)
-                innerMin = Math.Min(innerMin, v);
-            if (v != 255)
-                innerMax = Math.Max(innerMax, v);
+            BinaryPrimitives.WriteUInt64LittleEndian(block, (uint)(min * 257));
+            return;
+        }
+        byte innerMin = min, innerMax = max;
+        if (min == 0 || max == 255)
+        {
+            innerMin = 255;
+            innerMax = 0;
+            foreach (byte v in channel)
+            {
+                if (v != 0)
+                    innerMin = Math.Min(innerMin, v);
+                if (v != 255)
+                    innerMax = Math.Max(innerMax, v);
+            }
         }
         Span<byte> palette = stackalloc byte[8];
-        var values = Vector128.Create<byte>(channel);
         int best = int.MaxValue;
-        for (int pass = 0; pass <= (int)(quality * 4); pass++)
+        int lastPass = (int)(quality * 4);
+        if (precise && min != 0 && max != 255 && max - min > 8 && lastPass > 0)
         {
-            byte a = pass == 1 ? innerMin : (byte)Math.Max(min, max - pass);
-            byte b = pass == 1 ? innerMax : (byte)Math.Min(max, min + pass);
+            // Away from 0 and 255, translating the whole block only translates
+            // its palette. All five errors depend solely on range and offset.
+            int range = max - min;
+            var errors = ChannelErrors.Table.AsSpan(range * (range + 1) / 2, range + 1);
+            var scores = Vector128<ushort>.Zero;
+            foreach (byte value in channel)
+                scores += errors[value - min];
+            int bestPass = 0;
+            for (int p = 1; p <= lastPass; p++)
+                if (scores[p] < scores[bestPass])
+                    bestPass = p;
+            var (a, b) = ChannelEndpoints(min, max, innerMin, innerMax, bestPass);
+            ulong encoded = (uint)(a | b << 8);
+            for (int i = 0; i < 16; i++)
+            {
+                int index = (errors[channel[i] - min][5] >> (3 * bestPass)) & 7;
+                encoded |= (ulong)index << (16 + 3 * i);
+            }
+            BinaryPrimitives.WriteUInt64LittleEndian(block, encoded);
+            return;
+        }
+        for (int pass = 0; pass <= lastPass; pass++)
+        {
+            var (a, b) = ChannelEndpoints(min, max, innerMin, innerMax, pass);
             ChannelPalette(a, b, precise, palette);
             var closest = Distance(values, palette[0]);
             var indices = Vector128<byte>.Zero;
@@ -115,11 +242,16 @@ internal static partial class BcCodec
                 indices = Vector128.ConditionalSelect(Vector128.LessThan(d, closest), Vector128.Create(j), indices);
                 closest = Vector128.Min(closest, d);
             }
-            var (lo, hi) = Vector128.Widen(closest);
-            int error = SumSquares(lo) + SumSquares(hi);
-            if (error >= best)
-                continue;
-            best = error;
+            if (lastPass > 0)
+            {
+                var (lo, hi) = Vector128.Widen(closest);
+                // Inputs lie between the fitted extrema or are explicit 0/255.
+                // Even the five-step ramp is within 26 of each sample.
+                int error = Vector128.Sum(lo * lo + hi * hi);
+                if (error >= best)
+                    continue;
+                best = error;
+            }
             ulong bits = (uint)(a | b << 8);
             bits |= PackIndices(indices.AsUInt64()[0]) << 16 | PackIndices(indices.AsUInt64()[1]) << 40;
             BinaryPrimitives.WriteUInt64LittleEndian(block, bits);
@@ -128,16 +260,46 @@ internal static partial class BcCodec
         }
     }
 
+    private static (byte, byte) ChannelEndpoints(byte min, byte max, byte innerMin, byte innerMax, int pass) =>
+        pass == 1 ? (innerMin, innerMax) : ((byte)Math.Max(min, max - pass), (byte)Math.Min(max, min + pass));
+
+    private static class ChannelErrors
+    {
+        // One entry for each (range, sample) pair. Lanes 0–4 hold squared
+        // errors and lane 5 packs all five three-bit indices.
+        internal static readonly Vector128<ushort>[] Table = Build();
+
+        private static Vector128<ushort>[] Build()
+        {
+            var table = new Vector128<ushort>[254 * 255 / 2];
+            Span<byte> palette = stackalloc byte[8];
+            for (int range = 0; range <= 253; range++)
+                for (int pass = 0; pass <= 4; pass++)
+                {
+                    var (a, b) = ChannelEndpoints(0, (byte)range, 0, (byte)range, pass);
+                    ChannelPalette(a, b, true, palette);
+                    for (int sample = 0; sample <= range; sample++)
+                    {
+                        int d = 256, index = 0;
+                        for (int j = 0; j < 8; j++)
+                        {
+                            int delta = Math.Abs(palette[j] - sample);
+                            if (delta < d)
+                                (d, index) = (delta, j);
+                        }
+                        ref var entry = ref table[range * (range + 1) / 2 + sample];
+                        entry = entry.WithElement(pass, (ushort)(d * d));
+                        entry = entry.WithElement(5, (ushort)(entry[5] | index << (3 * pass)));
+                    }
+                }
+            return table;
+        }
+    }
+
     private static Vector128<byte> Distance(Vector128<byte> samples, byte value)
     {
         var p = Vector128.Create(value);
         return Vector128.Max(samples, p) - Vector128.Min(samples, p);
-    }
-
-    private static int SumSquares(Vector128<ushort> values)
-    {
-        var (lo, hi) = Vector128.Widen(values * values);
-        return (int)Vector128.Sum(lo + hi);
     }
 
     // Compact eight three-bit indices from byte lanes into the low 24 bits.
@@ -151,7 +313,7 @@ internal static partial class BcCodec
     }
 
     // Power iteration on the covariance matrix gives the initial color line.
-    private static void Fit(ReadOnlySpan<Vector4> colors, int mask, out Vector4 a, out Vector4 b)
+    private static void Fit(ReadOnlySpan<Vector4> colors, int mask, out Vector4 a, out Vector4 b, bool rgb8 = false)
     {
         Vector4 mean = default;
         for (int i = 0; i < 16; i++)
@@ -159,24 +321,36 @@ internal static partial class BcCodec
                 mean += colors[i];
         mean /= 16 - BitOperations.PopCount((uint)mask);
         Vector4 axis = default, r = default, g = default, blue = default, alpha = default;
+        float maxLength = 0;
         for (int i = 0; i < 16; i++)
         {
             if ((mask & (1 << i)) != 0)
                 continue;
             var d = colors[i] - mean;
-            if (d.LengthSquared() > axis.LengthSquared())
+            float squared = d.LengthSquared();
+            if (squared > maxLength)
+            {
                 axis = d;
+                maxLength = squared;
+            }
             r += d * d.X;
             g += d * d.Y;
             blue += d * d.Z;
             alpha += d * d.W;
         }
-        for (int i = 0; i < 4; i++)
+        // With byte inputs, scaling by a power of two keeps all four
+        // covariance products in range, so only the final axis needs a square root.
+        if (rgb8)
+            axis = ColorAxis(axis, r, g, blue);
+        else
         {
-            var next = r * axis.X + g * axis.Y + blue * axis.Z + alpha * axis.W;
-            if (next.LengthSquared() == 0)
-                break;
-            axis = Vector4.Normalize(next);
+            for (int i = 0; i < 4; i++)
+            {
+                var next = r * axis.X + g * axis.Y + blue * axis.Z + alpha * axis.W;
+                if (next.LengthSquared() == 0)
+                    break;
+                axis = Vector4.Normalize(next);
+            }
         }
         float low = 0, high = 0;
         for (int i = 0; i < 16; i++)
@@ -210,9 +384,28 @@ internal static partial class BcCodec
         private float aa, ab, bb;
         private Vector4 left, right;
 
-        internal void Add(Vector4 value, float t)
+        // In units of thirds, BC1 palette indices 0,1,2,3 have weights 0,3,1,2.
+        internal static LeastSquares FourColors(Vector512<int> r, Vector512<int> g, Vector512<int> b, Vector4 sum, Vector512<int> indices)
         {
-            float s = 1 - t;
+            var t = Vector512.Shuffle(Vector512.Create(0, 3, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), indices);
+            // The other weight is 3 - t, so reuse the channel sums from the fit.
+            int total = Vector512.Sum(t), squared = Vector512.Dot(t, t);
+            Vector4 weighted = new(Vector512.Dot(t, r), Vector512.Dot(t, g), Vector512.Dot(t, b), 0);
+            return new LeastSquares
+            {
+                aa = 16 * 9 - 6 * total + squared,
+                ab = 3 * total - squared,
+                bb = squared,
+                left = (3 * sum - weighted) * 3,
+                right = weighted * 3
+            };
+        }
+
+        internal void Add(Vector4 value, float t) => AddScaled(value, 1 - t, t, 1);
+
+        internal void AddScaled(Vector4 value, float s, float t, int scale)
+        {
+            value *= scale;
             aa += s * s;
             ab += s * t;
             bb += t * t;

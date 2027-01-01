@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using CommonFury.Binary;
@@ -30,35 +32,23 @@ internal static partial class JpegCodec
     private static void Transform(ReadOnlySpan<double> input, Span<double> output, bool inverse)
     {
         var basis = inverse ? Inverse : Basis;
-        var matrix = MemoryMarshal.Cast<double, Vector256<double>>(basis);
-        Span<Vector256<double>> rows = stackalloc Vector256<double>[16];
+        var matrix = MemoryMarshal.Cast<double, Vector512<double>>(basis);
+        Span<Vector512<double>> rows = stackalloc Vector512<double>[8];
         for (int y = 0; y < 8; y++)
         {
-            var lo = Vector256<double>.Zero;
-            var hi = Vector256<double>.Zero;
+            var row = Vector512<double>.Zero;
             for (int k = 0; k < 8; k++)
-            {
-                var v = Vector256.Create(input[8 * y + k]);
-                lo += v * matrix[2 * k];
-                hi += v * matrix[2 * k + 1];
-            }
-            rows[2 * y] = lo;
-            rows[2 * y + 1] = hi;
+                row += input[8 * y + k] * matrix[k];
+            rows[y] = row;
         }
 
-        var target = MemoryMarshal.Cast<double, Vector256<double>>(output);
+        var target = MemoryMarshal.Cast<double, Vector512<double>>(output);
         for (int i = 0; i < 8; i++)
         {
-            var lo = Vector256<double>.Zero;
-            var hi = Vector256<double>.Zero;
+            var row = Vector512<double>.Zero;
             for (int k = 0; k < 8; k++)
-            {
-                var v = Vector256.Create(basis[8 * k + i]);
-                lo += v * rows[2 * k];
-                hi += v * rows[2 * k + 1];
-            }
-            target[2 * i] = lo;
-            target[2 * i + 1] = hi;
+                row += basis[8 * k + i] * rows[k];
+            target[i] = row;
         }
     }
 
@@ -71,12 +61,38 @@ internal static partial class JpegCodec
         internal readonly int[] Successive = new int[64];
         internal int[]? Table;
 
+        private int length;
+        private bool Pooled => length <= 1 << 20;
+
+        internal void Allocate(int size)
+        {
+            length = size;
+            if (Pooled)
+            {
+                Blocks = ArrayPool<short>.Shared.Rent(size);
+                // Coefficients omitted by the entropy stream must start at zero.
+                Blocks.AsSpan(0, size).Clear();
+            }
+            else
+                Blocks = new short[size];
+        }
+
+        internal void Release()
+        {
+            if (!Pooled)
+                return;
+            if (Blocks.Length != 0)
+                ArrayPool<short>.Shared.Return(Blocks);
+            if (Samples.Length != 0)
+                ArrayPool<byte>.Shared.Return(Samples);
+        }
+
         internal void Reconstruct()
         {
             if (Table is null || Successive[0] == 0)
                 throw new InvalidDataException("Missing JPEG component.");
-            Samples = new byte[Blocks.Length];
-            TextureCodec.ForBatches(Blocks.Length / 64, Blocks.Length, new(), (from, to) =>
+            Samples = Pooled ? ArrayPool<byte>.Shared.Rent(length) : new byte[length];
+            TextureCodec.ForBatches(length / 64, length, new(), (from, to) =>
             {
                 Span<double> input = stackalloc double[64], output = stackalloc double[64];
                 for (int start = 64 * from; start < 64 * to; start += 64)
@@ -89,13 +105,31 @@ internal static partial class JpegCodec
                         Samples[(y + i / 8) * Pitch * 8 + x + i % 8] = Clamp(output[i] + 128);
                 }
             });
+            if (Pooled)
+                ArrayPool<short>.Shared.Return(Blocks);
             Blocks = [];
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal double Sample(int x, int y, int maxH, int maxV)
         {
             if (H == maxH && V == maxV)
                 return Samples[y * Pitch * 8 + x];
+            // 4:2:0 chroma samples fall a quarter pixel from the luma centers.
+            if (2 * H == maxH && 2 * V == maxV)
+            {
+                int center = (y >> 1) * Pitch * 8;
+                int adjacent = Math.Clamp((y >> 1) + ((y & 1) * 2 - 1), 0, Rows - 1) * Pitch * 8;
+                int col = x >> 1;
+                int neighbor = Math.Clamp(col + ((x & 1) * 2 - 1), 0, Columns - 1);
+                return (9 * Samples[center + col] + 3 * (Samples[center + neighbor] + Samples[adjacent + col])
+                    + Samples[adjacent + neighbor]) / 16d;
+            }
+            return Interpolate(x, y, maxH, maxV);
+        }
+
+        private double Interpolate(int x, int y, int maxH, int maxV)
+        {
             double sx = Math.Clamp((x + .5) * H / maxH - .5, 0, Columns - 1);
             double sy = Math.Clamp((y + .5) * V / maxV - .5, 0, Rows - 1);
             int ix = (int)sx, iy = (int)sy;
@@ -111,11 +145,24 @@ internal static partial class JpegCodec
 
     internal static RgbaImage Read(ReadOnlySpan<byte> input, int limit)
     {
+        Component[] components = [];
+        try
+        {
+            return ReadFrame(input, limit, ref components);
+        }
+        finally
+        {
+            foreach (var component in components)
+                component?.Release();
+        }
+    }
+
+    private static RgbaImage ReadFrame(ReadOnlySpan<byte> input, int limit, ref Component[] components)
+    {
         var reader = new BinarySpanReader(input, ByteOrder.Big);
         reader.Seek(2);
         var quantizers = new int[4][];
         var tables = new Huffman?[8];
-        Component[] components = [];
         int w = 0, h = 0, maxH = 1, maxV = 1, restart = 0, adobe = -1;
         bool progressive = false;
         while (true)
@@ -161,7 +208,7 @@ internal static partial class JpegCodec
                         int size = checked(c.Pitch * rows * 64);
                         total += size;
                         Require(total <= 4L * limit + 4096 && total <= 256L * 1024 * 1024, "JPEG coefficient limit exceeded.");
-                        c.Blocks = new short[size];
+                        c.Allocate(size);
                     }
                     break;
                 case 219:
@@ -204,6 +251,11 @@ internal static partial class JpegCodec
             Require(r.Remaining == 0, "Invalid JPEG segment length.");
         }
         Require(components.Length != 0, "Missing JPEG frame.");
+        return Render(components, w, h, maxH, maxV, adobe);
+    }
+
+    private static RgbaImage Render(Component[] components, int w, int h, int maxH, int maxV, int adobe)
+    {
         foreach (var c in components)
             c.Reconstruct();
         byte[] output = new byte[w * h * 4];

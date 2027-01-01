@@ -56,8 +56,7 @@ public static partial class TextureCodec
         var resize = options.MipResizeOptions;
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = options.MaxDegreeOfParallelism };
         var images = new RgbaImage[count];
-        for (int level = first; level < count; level++)
-            images[level] = image.Resize(layout[level].Width, layout[level].Height, resize, options.MaxDegreeOfParallelism);
+        ImageResampler.ResizeChain(image, images, layout, resize, parallel);
         List<EncodeStrip> strips = SplitMips(layout, first, options);
         For(0, strips.Count, parallel, index =>
         {
@@ -90,7 +89,8 @@ public static partial class TextureCodec
         int blocks = TextureFormats.Linear(format) switch
         {
             TextureFormat.BC6HUf16 or TextureFormat.BC6HSf16 => 64,
-            TextureFormat.BC7Unorm => 256,
+            TextureFormat.BC7Unorm or TextureFormat.BC1Unorm => 256,
+            TextureFormat.BC4Unorm or TextureFormat.BC5Unorm => 1024,
             _ => 512
         };
         return Math.Max(1, blocks / ((width + 3) / 4));

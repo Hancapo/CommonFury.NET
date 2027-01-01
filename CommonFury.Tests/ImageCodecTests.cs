@@ -36,6 +36,42 @@ public sealed class ImageCodecTests
     }
 
     [Fact]
+    public void PngAverageAndPaethReconstructEachChannelAndCheckTheZlibTrailer()
+    {
+        // Three RGBA rows, filtered with None, Average and Paeth in a stored deflate block.
+        const string header = "89504E470D0A1A0A0000000D49484452000000030000000308060000005628B5BF";
+        const string end = "0000000049454E44AE426082";
+        const string single = "00000032494441547801012700D8FF00325A0FC84115AAF0BEA4069B03EAC5C1DEF7F2A4E68F92333B0427CEB71DE6B208772E4E5B9C788E1301CF77851F";
+        const string split = "00000013494441547801012700D8FF00325A0FC84115AAF0BEA4069AA1FA0A"
+            + "0000001F494441549B03EAC5C1DEF7F2A4E68F92333B0427CEB71DE6B208772E4E5B9C788E1301B14F4417";
+        byte[] expected =
+        [
+            50, 90, 15, 200, 65, 21, 170, 240, 190, 164, 6, 155,
+            3, 242, 200, 66, 25, 117, 93, 127, 250, 30, 100, 200,
+            42, 192, 127, 95, 16, 39, 101, 246, 40, 108, 192, 146
+        ];
+        foreach (string data in new[] { single, split })
+            Assert.Equal(expected, RgbaImage.Read(Convert.FromHexString(header + data + end)).Pixels.ToArray());
+
+        // A bad Adler-32 with a valid outer chunk CRC.
+        const string bad = "00000032494441547801012700D8FF00325A0FC84115AAF0BEA4069B03EAC5C1DEF7F2A4E68F92333B0427CEB71DE6B208772E4E5B9C788E1300B870B589";
+        Assert.Throws<InvalidDataException>(() => RgbaImage.Read(Convert.FromHexString(header + bad + end)));
+    }
+
+    [Fact]
+    public void JpegDcPredictionContinuesAcrossTransformBatches()
+    {
+        // 65 × 65 blocks, including a partial last row and column.
+        byte[] pixels = new byte[513 * 513 * 4];
+        pixels.AsSpan().Fill(64);
+        for (int i = 3; i < pixels.Length; i += 4)
+            pixels[i] = 255;
+        var image = new RgbaImage(513, 513, pixels);
+        var encoded = image.Write(ImageFileFormat.Jpeg, quality: 100);
+        Assert.True(RgbaImage.Read(encoded).Pixels.SequenceEqual(pixels));
+    }
+
+    [Fact]
     public void ReadsProgressiveSubsampledJpegWithRestarts()
     {
         var image = RgbaImage.Read(Path.Combine(AppContext.BaseDirectory, "ReferenceData", "textures", "progressive.jpg"));
