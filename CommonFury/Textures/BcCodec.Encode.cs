@@ -27,6 +27,11 @@ internal static partial class BcCodec
         Span<Vector4> colors = stackalloc Vector4[16];
         int mask = 0;
         block = block[^8..];
+        if (IsFlat(tile, options.Bc1Alpha))
+        {
+            EncodeFlatColor(tile, block);
+            return;
+        }
         Vector4 a, b;
         // On AVX2 the JIT splits each 16-texel vector into two eight-texel halves.
         bool wide = Vector256.IsHardwareAccelerated && BitConverter.IsLittleEndian && options.Bc1Alpha == Bc1AlphaMode.Opaque;
@@ -95,6 +100,60 @@ internal static partial class BcCodec
             BinaryPrimitives.WriteUInt64LittleEndian(block, (uint)(x | y << 16) | (ulong)indices << 32);
             if (pass == lastPass || !fit.Solve(out a, out b))
                 break;
+        }
+    }
+
+    /// <summary>Whether all 16 texels have one color and none has to be transparent.</summary>
+    private static bool IsFlat(ReadOnlySpan<byte> tile, Bc1AlphaMode alpha)
+    {
+        for (int i = 4; i < 64; i += 4)
+            if (tile[i] != tile[0] || tile[i + 1] != tile[1] || tile[i + 2] != tile[2])
+                return false;
+        if (alpha == Bc1AlphaMode.PunchThrough)
+            for (int i = 3; i < 64; i += 4)
+                if (tile[i] < 128)
+                    return false;
+        return true;
+    }
+
+    // A fitted line has no length here, and rounding the color to 565 is off by up to four levels.
+    // The palette entry a third of the way between two nearby endpoints comes within one.
+    private static void EncodeFlatColor(ReadOnlySpan<byte> color, Span<byte> block)
+    {
+        var (r0, r1) = FlatEndpoints.Five[color[0]];
+        var (g0, g1) = FlatEndpoints.Six[color[1]];
+        var (b0, b1) = FlatEndpoints.Five[color[2]];
+        int x = r0 << 11 | g0 << 5 | b0, y = r1 << 11 | g1 << 5 | b1;
+        // Four-color mode needs the larger endpoint first, which turns entry 2 into entry 3.
+        uint indices = x > y ? 0xaaaaaaaa : x < y ? 0xffffffff : 0;
+        if (x < y)
+            (x, y) = (y, x);
+        BinaryPrimitives.WriteUInt64LittleEndian(block, (uint)(x | y << 16) | (ulong)indices << 32);
+    }
+
+    private static class FlatEndpoints
+    {
+        internal static readonly (byte, byte)[] Five = Build(31), Six = Build(63);
+
+        private static (byte, byte)[] Build(uint max)
+        {
+            var table = new (byte, byte)[256];
+            var costs = new int[256];
+            Array.Fill(costs, int.MaxValue);
+            for (uint a = 0; a <= max; a++)
+                for (uint b = 0; b <= max; b++)
+                {
+                    int value = PixelMath.Expand(2 * a + b, 3 * max);
+                    // GPUs may interpolate slightly differently, so prefer close endpoints.
+                    int spread = 3 * Math.Abs(PixelMath.Expand(a, max) - PixelMath.Expand(b, max));
+                    for (int i = 0; i < 256; i++)
+                    {
+                        int cost = 100 * Math.Abs(value - i) + spread;
+                        if (cost < costs[i])
+                            (costs[i], table[i]) = (cost, ((byte)a, (byte)b));
+                    }
+                }
+            return table;
         }
     }
 

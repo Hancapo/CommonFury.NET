@@ -349,6 +349,30 @@ public sealed class TextureCodecTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    [Theory]
+    [InlineData(TextureFormat.BC1Unorm, Bc1AlphaMode.Opaque)]
+    [InlineData(TextureFormat.BC1Unorm, Bc1AlphaMode.PunchThrough)]
+    [InlineData(TextureFormat.BC2Unorm, Bc1AlphaMode.Opaque)]
+    [InlineData(TextureFormat.BC3Unorm, Bc1AlphaMode.Opaque)]
+    public void FlatColorsStayWithinOneLevel(TextureFormat format, Bc1AlphaMode alpha)
+    {
+        // One block per level, each channel at a different one.
+        var pixels = new byte[256 * 64];
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            int level = i / 4 % 1024 / 4;
+            (pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]) = ((byte)level, (byte)(level * 7 + 40), (byte)(255 - level), 255);
+        }
+        foreach (float quality in new[] { 0f, 1f })
+        {
+            var surface = TextureCodec.Encode(new RgbaImage(1024, 4, pixels),
+                new() { Format = format, Bc1Alpha = alpha, Quality = quality, GenerateMipmaps = false });
+            var decoded = TextureCodec.Decode(surface).Pixels;
+            for (int i = 0; i < pixels.Length; i++)
+                Assert.InRange(decoded[i] - pixels[i], i % 4 == 3 ? 0 : -1, i % 4 == 3 ? 0 : 1);
+        }
+    }
+
     [Fact]
     public void OptionsAreValidatedBeforeEncoding()
     {
