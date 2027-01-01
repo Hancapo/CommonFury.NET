@@ -3,7 +3,7 @@ using System.Runtime.ExceptionServices;
 namespace CommonFury.Textures;
 
 /// <summary>Encodes RGBA8 images to texture formats with full mip chains, and decodes subresources back to RGBA8.</summary>
-/// <remarks>BC6H uses single-subset modes 11–14 and BC7 uses modes 3, 5, 6 and 7 for encoding.
+/// <remarks>BC6H uses single-subset modes 11–14 and BC7 uses modes 3–7 for encoding.
 /// Decoding accepts every mode. Uncompressed formats use <see cref="PixelCodec"/>.</remarks>
 public static partial class TextureCodec
 {
@@ -56,7 +56,8 @@ public static partial class TextureCodec
         var resize = options.MipResizeOptions;
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = options.MaxDegreeOfParallelism };
         var images = new RgbaImage[count];
-        For(first, count, parallel, level => images[level] = image.Resize(layout[level].Width, layout[level].Height, resize));
+        for (int level = first; level < count; level++)
+            images[level] = image.Resize(layout[level].Width, layout[level].Height, resize, options.MaxDegreeOfParallelism);
         List<EncodeStrip> strips = SplitMips(layout, first, options);
         For(0, strips.Count, parallel, index =>
         {
@@ -86,7 +87,12 @@ public static partial class TextureCodec
     // BC6H fitting costs substantially more per block, so smaller jobs keep cores busy on medium-sized mips.
     private static int RowsPerStrip(int width, TextureFormat format)
     {
-        int blocks = TextureFormats.IsBc6H(format) ? 64 : 1024;
+        int blocks = TextureFormats.Linear(format) switch
+        {
+            TextureFormat.BC6HUf16 or TextureFormat.BC6HSf16 => 64,
+            TextureFormat.BC7Unorm => 256,
+            _ => 512
+        };
         return Math.Max(1, blocks / ((width + 3) / 4));
     }
 
@@ -107,10 +113,23 @@ public static partial class TextureCodec
         return strips;
     }
 
+    internal static void ForBatches(int rows, long work, ParallelOptions options, Action<int, int> process)
+    {
+        if (rows == 1 || work < 32768 || options.MaxDegreeOfParallelism == 1)
+        {
+            process(0, rows);
+            return;
+        }
+        int batch = Math.Max(1, rows / (Environment.ProcessorCount * 2));
+        For(0, (rows + batch - 1) / batch, options,
+            i => process(i * batch, Math.Min(rows, (i + 1) * batch)));
+    }
+
     // Throws the first failure itself rather than an AggregateException, as a serial loop would.
     private static void For(int from, int to, ParallelOptions parallel, Action<int> body)
     {
-        try { Parallel.For(from, to, parallel, body); }
+        try
+        { Parallel.For(from, to, parallel, body); }
         catch (AggregateException error) { ExceptionDispatchInfo.Throw(error.InnerExceptions[0]); }
     }
 
@@ -131,27 +150,30 @@ public static partial class TextureCodec
         var pixels = new byte[length];
         if (PixelCodec.Supports(surface.Format))
             PixelCodec.Decode(encoded.Span, surface.Format, pixels);
-        else if ((long)mip.Width * mip.Height >= ParallelDecodePixels && encoded.Length == (long)mip.RowPitch * ((mip.Height + 3) / 4))
-            DecodeStrips(encoded, mip, surface.Format, pixels);
         else
-            BcCodec.Decode(encoded.Span, mip.Width, mip.Height, surface.Format, pixels);
+            DecodeBlocks(encoded, mip, surface.Format, pixels);
         return RgbaImage.FromOwned(mip.Width, mip.Height, pixels);
     }
 
     private const long ParallelDecodePixels = 512 * 512;
-    private const int StripBlockRows = 32;
+    private const int StripBlockRows = 4;
 
     // Block rows are contiguous and decode independently, so large block-compressed mips decode as strips of block
     // rows on the thread pool; each strip lands at its pixel rows, giving the same bytes as one serial decode.
-    private static void DecodeStrips(ReadOnlyMemory<byte> encoded, TextureMip mip, TextureFormat format, byte[] pixels)
+    private static void DecodeBlocks(ReadOnlyMemory<byte> encoded, TextureMip mip, TextureFormat format, byte[] pixels, bool floatRgb = false)
     {
-        int blockRows = (mip.Height + 3) / 4, strips = (blockRows + StripBlockRows - 1) / StripBlockRows, rowBytes = mip.Width * 4;
+        if ((long)mip.Width * mip.Height < ParallelDecodePixels)
+        {
+            BcCodec.Decode(encoded.Span, mip.Width, mip.Height, format, pixels, floatRgb);
+            return;
+        }
+        int blockRows = (mip.Height + 3) / 4, strips = (blockRows + StripBlockRows - 1) / StripBlockRows, rowBytes = mip.Width * (floatRgb ? 12 : 4);
         For(0, strips, new ParallelOptions(), strip =>
         {
             int firstRow = strip * StripBlockRows, rows = Math.Min(StripBlockRows, blockRows - firstRow);
             int y = firstRow * 4, height = Math.Min(rows * 4, mip.Height - y);
             var slice = encoded.Span.Slice(firstRow * mip.RowPitch, rows * mip.RowPitch);
-            BcCodec.Decode(slice, mip.Width, height, format, pixels.AsSpan(y * rowBytes, height * rowBytes));
+            BcCodec.Decode(slice, mip.Width, height, format, pixels.AsSpan(y * rowBytes, height * rowBytes), floatRgb);
         });
     }
 }

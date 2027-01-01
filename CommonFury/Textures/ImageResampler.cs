@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using CommonFury.Numerics;
@@ -14,8 +15,8 @@ internal static class ImageResampler
 
     private static byte Srgb(float v) => PixelMath.ToByte(v <= .0031308f ? v * 12.92f : 1.055f * MathF.Pow(v, 1 / 2.4f) - .055f);
 
-    internal static byte[] Resize(ReadOnlySpan<byte> input, int width, int height, int w, int h,
-        ImageResizeOptions options, int floatChannels = 0)
+    internal static byte[] Resize(ReadOnlyMemory<byte> input, int width, int height, int w, int h,
+        ImageResizeOptions options, int floatChannels = 0, int maxThreads = -1)
     {
         int stride = Math.Max(1, floatChannels) * 4;
         var result = new byte[checked(w * h * stride)];
@@ -27,7 +28,7 @@ internal static class ImageResampler
                 for (int x = 0; x < w; x++)
                 {
                     int sx = (int)((2L * x + 1) * width / (2L * w));
-                    input.Slice((sy * width + sx) * stride, stride).CopyTo(result.AsSpan((y * w + x) * stride));
+                    input.Span.Slice((sy * width + sx) * stride, stride).CopyTo(result.AsSpan((y * w + x) * stride));
                 }
             }
             return result;
@@ -41,50 +42,119 @@ internal static class ImageResampler
         int u = vertical ? h : w, v = vertical ? w : h;
         int step = vertical ? width : 1, line = vertical ? 1 : width;
         int pitch = Math.Min(u, Math.Max(1, (1 << 20) / m));
-        var temp = new Vector4[checked(pitch * m)];
-        for (int start = 0; start < u; start += pitch)
+        var temp = ArrayPool<Vector4>.Shared.Rent(checked(pitch * m));
+        var parallel = new ParallelOptions { MaxDegreeOfParallelism = maxThreads };
+        try
         {
-            int count = Math.Min(pitch, u - start);
-            for (int i = 0; i < count; i++)
+            for (int start = 0; start < u; start += pitch)
             {
-                var kernel = new Kernel(n, u, start + i, options.Filter);
-                for (int j = 0; j < m; j++)
+                int count = Math.Min(pitch, u - start);
+                using var first = new Filter(n, u, start, count, options.Filter);
+                TextureCodec.ForBatches(m, (long)n * m, parallel, (from, to) =>
                 {
-                    Vector4 sum = default;
-                    float total = 0;
-                    for (int k = kernel.First; k <= kernel.Last; k++)
+                    var source = input.Span;
+                    // Decode each sample once even when adjacent filter footprints overlap.
+                    var lineBuffer = n <= 65536 && count == u ? ArrayPool<Vector4>.Shared.Rent(n) : null;
+                    try
                     {
-                        float weight = kernel.Weight(k);
-                        if (weight == 0)
-                            continue;
-                        int index = j * line + Math.Clamp(k, 0, n - 1) * step;
-                        sum += Load(input[(index * stride)..], floatChannels, srgb) * weight;
-                        total += weight;
+                        for (int j = from; j < to; j++)
+                        {
+                            if (lineBuffer != null)
+                                for (int k = 0; k < n; k++)
+                                    lineBuffer[k] = Load(source[((j * line + k * step) * stride)..], floatChannels, srgb);
+                            for (int i = 0; i < count; i++)
+                            {
+                                var kernel = first.At(i);
+                                Vector4 sum = default;
+                                float total = 0;
+                                var weights = first.Weights(i);
+                                for (int k = kernel.First; k <= kernel.Last; k++)
+                                {
+                                    float weight = weights.IsEmpty ? kernel.Weight(k) : weights[k - kernel.First];
+                                    if (weight == 0)
+                                        continue;
+                                    int index = Math.Clamp(k, 0, n - 1);
+                                    var value = lineBuffer != null ? lineBuffer[index]
+                                        : Load(source[((j * line + index * step) * stride)..], floatChannels, srgb);
+                                    sum += value * weight;
+                                    total += weight;
+                                }
+                                temp[j * pitch + i] = sum / total;
+                            }
+                        }
                     }
-                    temp[j * pitch + i] = sum / total;
-                }
-            }
-            for (int j = 0; j < v; j++)
-            {
-                var kernel = new Kernel(m, v, j, options.Filter);
-                for (int i = 0; i < count; i++)
+                    finally
+                    {
+                        if (lineBuffer != null)
+                            ArrayPool<Vector4>.Shared.Return(lineBuffer);
+                    }
+                });
+                TextureCodec.ForBatches(v, (long)count * Math.Max(v, m), parallel, (from, to) =>
                 {
-                    Vector4 sum = default;
-                    float total = 0;
-                    for (int k = kernel.First; k <= kernel.Last; k++)
+                    Span<float> weights = stackalloc float[256];
+                    for (int j = from; j < to; j++)
                     {
-                        float weight = kernel.Weight(k);
-                        if (weight == 0)
-                            continue;
-                        sum += temp[Math.Clamp(k, 0, m - 1) * pitch + i] * weight;
-                        total += weight;
+                        var kernel = new Kernel(m, v, j, options.Filter);
+                        int taps = kernel.Last - kernel.First + 1;
+                        if (taps <= weights.Length)
+                            for (int k = 0; k < taps; k++)
+                                weights[k] = kernel.Weight(kernel.First + k);
+                        for (int i = 0; i < count; i++)
+                        {
+                            Vector4 sum = default;
+                            float total = 0;
+                            for (int k = kernel.First; k <= kernel.Last; k++)
+                            {
+                                float weight = taps <= weights.Length ? weights[k - kernel.First] : kernel.Weight(k);
+                                if (weight == 0)
+                                    continue;
+                                sum += temp[Math.Clamp(k, 0, m - 1) * pitch + i] * weight;
+                                total += weight;
+                            }
+                            int index = vertical ? (start + i) * w + j : j * w + start + i;
+                            Store(result.AsSpan(index * stride), sum / total, floatChannels, srgb);
+                        }
                     }
-                    int index = vertical ? (start + i) * w + j : j * w + start + i;
-                    Store(result.AsSpan(index * stride), sum / total, floatChannels, srgb);
-                }
+                });
             }
         }
+        finally { ArrayPool<Vector4>.Shared.Return(temp); }
         return result;
+    }
+
+    private sealed class Filter : IDisposable
+    {
+        private readonly Kernel[]? kernels;
+        private readonly float[]? weights;
+        private readonly int size, target, start, pitch;
+        private readonly ImageFilter filter;
+
+        internal Filter(int size, int target, int start, int count, ImageFilter filter)
+        {
+            (this.size, this.target, this.start, this.filter) = (size, target, start, filter);
+            pitch = checked((int)Math.Ceiling(4 * Math.Max(1, (double)size / target)) + 1);
+            if ((long)pitch * count > 1 << 20)
+                return;
+            kernels = ArrayPool<Kernel>.Shared.Rent(count);
+            weights = ArrayPool<float>.Shared.Rent(count * pitch);
+            for (int i = 0; i < count; i++)
+            {
+                var kernel = kernels[i] = new Kernel(size, target, start + i, filter);
+                for (int k = kernel.First; k <= kernel.Last; k++)
+                    weights[i * pitch + k - kernel.First] = kernel.Weight(k);
+            }
+        }
+
+        internal Kernel At(int i) => kernels == null ? new Kernel(size, target, start + i, filter) : kernels[i];
+        internal ReadOnlySpan<float> Weights(int i) => weights == null ? default : weights.AsSpan(i * pitch, pitch);
+
+        public void Dispose()
+        {
+            if (kernels != null)
+                ArrayPool<Kernel>.Shared.Return(kernels);
+            if (weights != null)
+                ArrayPool<float>.Shared.Return(weights);
+        }
     }
 
     private static Vector4 Load(ReadOnlySpan<byte> input, int channels, bool srgb)

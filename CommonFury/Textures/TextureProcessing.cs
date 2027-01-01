@@ -76,14 +76,14 @@ public static partial class TextureProcessing
             TextureCodec.FloatByteCount(width, height, channels);
             var pixels = TextureCodec.DecodeFloat(surface, channels);
             if (surface.Width != width || surface.Height != height)
-                pixels = ImageResampler.Resize(pixels.Span, surface.Width, surface.Height, width, height, resizeOptions, channels);
+                pixels = ImageResampler.Resize(pixels, surface.Width, surface.Height, width, height, resizeOptions, channels, options.MaxDegreeOfParallelism);
             int levels = options.GenerateMipmaps ? TextureLayout.CalculateMipCount(width, height, options.MinimumMipDimension) : 1;
             return TextureCodec.EncodeFloatChain(pixels, width, height, options, TextureLayout.CreateMips(width, height, options.Format, levels));
         }
         RgbaImage image = TextureCodec.Decode(surface);
         if (inferEncoding)
             options = options with { Bc1Alpha = SourceBc1Alpha(surface.Format, image) };
-        return TextureCodec.Encode(image.Resize(width, height, resizeOptions), options);
+        return TextureCodec.Encode(image.Resize(width, height, resizeOptions, options.MaxDegreeOfParallelism), options);
     }
 
     /// <summary>Regenerates lower mips of a 2D image or volume from mip 0, keeping its exact bytes, format and shape.</summary>

@@ -62,6 +62,34 @@ public sealed class ImageCodecTests
     }
 
     [Fact]
+    public void BmpWritesBottomUpAndReadsBothOrientations()
+    {
+        byte[] pixels = [1, 2, 3, 4, 5, 6, 7, 8];
+        var bmp = new RgbaImage(1, 2, pixels).Write(ImageFileFormat.Bmp);
+        Assert.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(bmp.AsSpan(22)));
+        Assert.Equal([7, 6, 5, 8, 3, 2, 1, 4], bmp[^8..]);
+        Assert.Equal(pixels, RgbaImage.Read(bmp).Pixels.ToArray());
+        BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(22), -2);
+        Assert.Equal([5, 6, 7, 8, 1, 2, 3, 4], RgbaImage.Read(bmp).Pixels.ToArray());
+    }
+
+    [Theory]
+    [InlineData(513, 257, 175, 141)]
+    [InlineData(257, 513, 141, 175)]
+    [InlineData(17, 257, 33, 513)]
+    public void ResamplingIsIndependentOfWorkerCount(int width, int height, int w, int h)
+    {
+        byte[] input = new byte[width * height * 4];
+        new Random(13).NextBytes(input);
+        foreach (ImageFilter filter in Enum.GetValues<ImageFilter>())
+        {
+            var options = new ImageResizeOptions(filter);
+            var expected = ImageResampler.Resize(input, width, height, w, h, options, maxThreads: 1);
+            Assert.Equal(expected, ImageResampler.Resize(input, width, height, w, h, options, maxThreads: 3));
+        }
+    }
+
+    [Fact]
     public void RejectsBadChecksumsAndOverflowingBmpDimensions()
     {
         var image = new RgbaImage(4, 4, new byte[64]);

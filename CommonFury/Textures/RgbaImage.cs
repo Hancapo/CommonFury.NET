@@ -94,14 +94,16 @@ public sealed class RgbaImage
 
     /// <summary>Resamples to the given size; the result may not exceed <see cref="DefaultMaximumBytes"/>.</summary>
     public RgbaImage Resize(int width, int height, ImageResizeOptions? options = null)
+        => Resize(width, height, options ?? new(), -1);
+
+    internal RgbaImage Resize(int width, int height, ImageResizeOptions options, int maxThreads)
     {
-        options ??= new();
         options.ThrowIfInvalid();
         int length = ByteCount(width, height);
         if (length > DefaultMaximumBytes)
             throw new ArgumentOutOfRangeException(nameof(width), "Resized image exceeds the supported allocation limit.");
         if (width == Width && height == Height)
             return this;
-        return FromOwned(width, height, ImageResampler.Resize(pixels, Width, Height, width, height, options));
+        return FromOwned(width, height, ImageResampler.Resize(pixels, Width, Height, width, height, options, maxThreads: maxThreads));
     }
 }

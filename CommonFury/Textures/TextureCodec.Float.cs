@@ -37,7 +37,7 @@ public static partial class TextureCodec
         if (TextureFormats.IsBc6H(surface.Format))
         {
             var rgb = new byte[length];
-            BcCodec.Decode(encoded.Span, mip.Width, mip.Height, surface.Format, rgb, floatRgb: true);
+            DecodeBlocks(encoded, mip, surface.Format, rgb, floatRgb: true);
             pixels = rgb;
         }
         else
@@ -51,9 +51,12 @@ public static partial class TextureCodec
         for (int i = 0, j = 0; i < source.Length; i += channels, j += targetChannels)
         {
             target[j] = source[i];
-            if (targetChannels >= 2) target[j + 1] = channels == 1 ? source[i] : source[i + 1];
-            if (targetChannels >= 3) target[j + 2] = channels == 1 ? source[i] : channels == 2 ? 0 : source[i + 2];
-            if (targetChannels == 4) target[j + 3] = 1;
+            if (targetChannels >= 2)
+                target[j + 1] = channels == 1 ? source[i] : source[i + 1];
+            if (targetChannels >= 3)
+                target[j + 2] = channels == 1 ? source[i] : channels == 2 ? 0 : source[i + 2];
+            if (targetChannels == 4)
+                target[j + 3] = 1;
         }
         return converted;
     }
@@ -96,7 +99,7 @@ public static partial class TextureCodec
         {
             var mip = layout[level];
             ReadOnlyMemory<byte> plane = level == 0 ? pixels
-                : ImageResampler.Resize(pixels.Span, width, height, mip.Width, mip.Height, resize, channels);
+                : ImageResampler.Resize(pixels, width, height, mip.Width, mip.Height, resize, channels, options.MaxDegreeOfParallelism);
             EncodeFloat(plane, mip.Width, mip.Height, options, data.AsMemory(mip.Offset, mip.Length));
         }
         return new(width, height, options.Format, layout.Length, data);

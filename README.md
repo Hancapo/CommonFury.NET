@@ -53,7 +53,7 @@ progressive Huffman scans. JPEG output is baseline 4:4:4 and discards alpha. PNG
 Resizing uses separable filters with linear alpha and optional sRGB conversion. HDR mip generation uses float32.
 
 `TextureCodec` decodes every BC6H and BC7 mode. The encoder fits color endpoints and indices per block.
-BC6H uses single-subset modes 11–14. BC7 uses modes 3, 5, 6 and 7. Quality sets search effort for LDR blocks.
+BC6H uses single-subset modes 11–14. BC7 uses modes 3–7. Quality sets search effort for LDR blocks.
 Encoding is lossy and compressed bytes can differ between encoder versions. To keep an encoded base mip unchanged,
 use `TextureProcessing.GenerateMipmaps`.
 
