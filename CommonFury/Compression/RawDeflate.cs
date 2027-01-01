@@ -7,13 +7,13 @@ using CommonFury.Hashing;
 namespace CommonFury.Compression;
 
 /// <summary>Strictly framed raw DEFLATE (RFC 1951, no zlib or gzip header). Decoding rejects truncation, bytes after the
-/// final block and output beyond the stated size. Inputs are copied, not retained.</summary>
+/// final block and output beyond the stated size. Input spans are borrowed only for the call.</summary>
 /// <remarks><para>The one exception to the framing: exactly four bytes after the final block are accepted when they equal the
 /// big-endian Adler-32 of the decoded output, the zlib trailer some exporters append to resources. Any other trailing bytes,
 /// including a trailer that doesn't match, are rejected.</para>
 /// <para><c>zeroHistory</c> seeds a 32 KiB window of zeros, so back-references before the first byte decode as zeros instead
 /// of failing. RSC7 resources need it; RSC8 resources do not. Streams valid without it decode identically.</para></remarks>
-public static class RawDeflate
+public static partial class RawDeflate
 {
     private const int HistorySize = 32 * 1024;
     private const int TrailerSize = sizeof(uint);
@@ -46,8 +46,7 @@ public static class RawDeflate
             remembered.CopyTo(copy, 0);
             return new(copy, 0, remembered.Length);
         }
-        using var input = new StrictInput(compressed, zeroHistory);
-        using var inflater = Open(input, zeroHistory);
+        using var inflater = new Inflater(compressed, zeroHistory);
         // Grows from a guess rather than the stated size, so a declared length far beyond the real data does not rent it up
         // front. Rented buffers can be longer than asked for; the limit, not the buffer, bounds the output.
         byte[] output = ArrayPool<byte>.Shared.Rent((int)Math.Min(maximumLength, Math.Max(64 * 1024, 4L * compressed.Length)));
@@ -61,7 +60,7 @@ public static class RawDeflate
                 if (length == capacity)
                 {
                     // A full buffer grows only once another byte exists, so output that exactly fills it needs no copy.
-                    if (Inflate(inflater, input, probe) == 0)
+                    if (inflater.Read(probe) == 0)
                         break;
                     BinaryLayout.Require(length < maximumLength, "Decoded DEFLATE output exceeds its size limit.");
                     byte[] grown = ArrayPool<byte>.Shared.Rent((int)Math.Min(maximumLength, 2L * Math.Max(output.Length, 1)));
@@ -72,12 +71,12 @@ public static class RawDeflate
                     // The probe byte can fill the grown buffer; probe again rather than read into an empty span.
                     continue;
                 }
-                int count = Inflate(inflater, input, output.AsSpan(length, capacity - length));
+                int count = inflater.Read(output.AsSpan(length, capacity - length));
                 if (count == 0)
                     break;
                 length += count;
             }
-            RequireEnd(input, output.AsSpan(0, length));
+            RequireEnd(inflater.Remaining, output.AsSpan(0, length));
             return new(output, 0, length);
         }
         catch
@@ -99,8 +98,7 @@ public static class RawDeflate
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         BinaryLayout.Require(!compressed.IsEmpty, "Missing DEFLATE stream.");
-        using var input = new StrictInput(compressed, zeroHistory);
-        using var inflater = Open(input, zeroHistory);
+        using var inflater = new Inflater(compressed, zeroHistory);
         // Grows like Decompress, so a declared length far beyond the real data does not allocate it up front.
         var output = new byte[Math.Min(length, 64 * 1024)];
         int count = 0;
@@ -108,7 +106,7 @@ public static class RawDeflate
         {
             if (count == output.Length)
                 Array.Resize(ref output, (int)Math.Min(length, 2L * count));
-            int read = Inflate(inflater, input, output.AsSpan(count));
+            int read = inflater.Read(output.AsSpan(count));
             if (read == 0)
                 break;
             count += read;
@@ -131,19 +129,21 @@ public static class RawDeflate
     public static void DecompressExact(ReadOnlySpan<byte> compressed, Span<byte> destination, bool zeroHistory = false)
     {
         BinaryLayout.Require(!compressed.IsEmpty, "Missing DEFLATE stream.");
-        using var input = new StrictInput(compressed, zeroHistory);
-        using var inflater = Open(input, zeroHistory);
+        if (compressed.Overlaps(destination))
+            compressed = compressed.ToArray();
+        using var inflater = new Inflater(compressed, zeroHistory);
         int count = 0;
-        while (count < destination.Length && Inflate(inflater, input, destination[count..]) is var read and > 0)
+        while (count < destination.Length && inflater.Read(destination[count..]) is var read and > 0)
             count += read;
         BinaryLayout.Require(count == destination.Length, "DEFLATE output is shorter than its declared size.");
         Span<byte> probe = stackalloc byte[1];
-        BinaryLayout.Require(Inflate(inflater, input, probe) == 0, "DEFLATE output exceeds its declared size.");
-        RequireEnd(input, destination);
+        BinaryLayout.Require(inflater.Read(probe) == 0, "DEFLATE output exceeds its declared size.");
+        RequireEnd(inflater.Remaining, destination);
     }
 
-    private static void RequireEnd(StrictInput input, ReadOnlySpan<byte> output) =>
-        BinaryLayout.Require(input.HasReadFinalByte || input.Trailer is { } trailer && trailer == Checksums.Adler32(output), "Trailing data after the DEFLATE stream.");
+    private static void RequireEnd(ReadOnlySpan<byte> remaining, ReadOnlySpan<byte> output) =>
+        BinaryLayout.Require(remaining.IsEmpty || remaining.Length == TrailerSize && BinaryPrimitives.ReadUInt32BigEndian(remaining) == Checksums.Adler32(output),
+            "Trailing data after the DEFLATE stream.");
 
     /// <summary>Empty input produces the two-byte empty final block resource readers require.
     /// <see cref="CompressionLevel.Optimal"/> output may come from <see cref="CompressionCache"/>.</summary>
@@ -184,125 +184,54 @@ public static class RawDeflate
         deflater.Write(data);
     }
 
-    private static DeflateStream Open(StrictInput input, bool zeroHistory)
+#if NET11_0_OR_GREATER
+    private ref struct Inflater
     {
-        var inflater = new DeflateStream(input, CompressionMode.Decompress);
-        if (zeroHistory)
-            SkipHistory(inflater, input);
-        return inflater;
-    }
+        private readonly DeflateDecoder decoder = new();
+        private ReadOnlySpan<byte> remaining;
+        private long length;
+        private OperationStatus status = OperationStatus.DestinationTooSmall;
 
-    private static void SkipHistory(DeflateStream inflater, StrictInput input)
-    {
-        byte[] history = ArrayPool<byte>.Shared.Rent(HistorySize);
-        for (int count = 0; count < HistorySize;)
+        internal Inflater(ReadOnlySpan<byte> compressed, bool zeroHistory)
         {
-            int read = Inflate(inflater, input, history.AsSpan(count, HistorySize - count));
-            BinaryLayout.Require(read > 0, "Truncated DEFLATE stream.");
-            count += read;
-        }
-        ArrayPool<byte>.Shared.Return(history);
-    }
+            remaining = compressed;
+            if (!zeroHistory)
+                return;
 
-    // The inflater reports every malformed stream as an unsupported compression method; truncation keeps its own message.
-    private static int Inflate(DeflateStream inflater, StrictInput input, Span<byte> buffer)
-    {
-        try { return inflater.Read(buffer); }
-        catch (InvalidDataException exception) when (!input.Truncated)
-        { throw new InvalidDataException($"Corrupt DEFLATE stream: decoding fails after {input.ValidOutput()} output bytes.", exception); }
-    }
-
-    // DeflateStream buffers input and exposes neither its terminal state nor unused bytes.
-    // Withhold the last byte until a separate read: a decoder that finishes earlier has trailing data,
-    // even if that data fits in its read-ahead buffer. A request beyond the last byte means truncation.
-    // The byte before a possible Adler-32 trailer is withheld the same way, so a decoder that stops right
-    // after it has ended exactly four bytes before the end.
-    // This keeps bulk reads and strict framing without reflection or process-wide AppContext switches.
-    // The input copy is rented and returned on disposal, so large resources do not allocate a fresh array per decode.
-    private sealed class StrictInput : Stream
-    {
-        private readonly byte[] compressed;
-        private readonly int length;
-        private readonly bool zeroHistory;
-        private int historyPosition;
-        private int position;
-
-        internal StrictInput(ReadOnlySpan<byte> data, bool zeroHistory)
-        {
-            compressed = ArrayPool<byte>.Shared.Rent(data.Length);
-            data.CopyTo(compressed);
-            (length, this.zeroHistory) = (data.Length, zeroHistory);
-            historyPosition = zeroHistory ? 0 : HistoryBlock.Length;
-        }
-
-        // Decodes again one byte at a time, which only a failed stream pays for, to locate the failure exactly.
-        internal long ValidOutput()
-        {
-            using var input = new StrictInput(compressed.AsSpan(0, length), zeroHistory);
-            using var inflater = new DeflateStream(input, CompressionMode.Decompress);
-            Span<byte> one = stackalloc byte[1];
-            long count = zeroHistory ? -HistorySize : 0;
+            byte[] history = ArrayPool<byte>.Shared.Rent(HistorySize);
             try
             {
-                while (inflater.Read(one) == 1)
-                    count++;
+                decoder.Decompress(HistoryBlock, history.AsSpan(0, HistorySize), out int consumed, out int written);
+                BinaryLayout.Require(consumed == HistoryBlock.Length && written == HistorySize, "Failed to initialize the DEFLATE history.");
             }
-            catch (InvalidDataException) { }
-            return Math.Max(count, 0);
+            finally
+            {
+                Return(history);
+            }
         }
 
-        internal bool HasReadFinalByte => position == length;
-        internal uint? Trailer => length > TrailerSize && position == length - TrailerSize
-            ? BinaryPrimitives.ReadUInt32BigEndian(compressed.AsSpan(position, TrailerSize)) : null;
-        internal bool Truncated { get; private set; }
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
+        internal readonly ReadOnlySpan<byte> Remaining => remaining;
 
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-
-        public override int Read(Span<byte> buffer)
+        internal int Read(scoped Span<byte> buffer)
         {
-            if (buffer.IsEmpty)
+            if (status == OperationStatus.Done)
                 return 0;
-            if (historyPosition < HistoryBlock.Length)
-            {
-                int count = Math.Min(buffer.Length, HistoryBlock.Length - historyPosition);
-                HistoryBlock.AsSpan(historyPosition, count).CopyTo(buffer);
-                historyPosition += count;
-                return count;
-            }
 
-            Truncated = position >= length;
-            BinaryLayout.Require(!Truncated, "Truncated DEFLATE stream.");
-            int end = position < length - TrailerSize - 1 ? length - TrailerSize - 1
-                : position < length - TrailerSize ? length - TrailerSize
-                : position < length - 1 ? length - 1 : length;
-            int copied = Math.Min(buffer.Length, end - position);
-            compressed.AsSpan(position, copied).CopyTo(buffer);
-            position += copied;
-            return copied;
+            // A prefix read can stop exactly before an error in the next block.
+            if (status == OperationStatus.DestinationTooSmall)
+            {
+                status = decoder.Decompress(remaining, buffer, out int consumed, out int written);
+                remaining = remaining[consumed..];
+                length += written;
+                if (written == buffer.Length || status is OperationStatus.Done or OperationStatus.DestinationTooSmall)
+                    return written;
+            }
+            if (status == OperationStatus.NeedMoreData)
+                throw new InvalidDataException("Truncated DEFLATE stream.");
+            throw new InvalidDataException($"Corrupt DEFLATE stream: decoding fails after {length} output bytes.");
         }
 
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing && position >= 0)
-            {
-                position = -1;
-                ArrayPool<byte>.Shared.Return(compressed);
-            }
-            base.Dispose(disposing);
-        }
+        public readonly void Dispose() => decoder.Dispose();
     }
+#endif
 }

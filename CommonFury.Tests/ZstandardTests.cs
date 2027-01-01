@@ -12,6 +12,27 @@ public sealed class ZstandardTests
     private static readonly string Root = Path.Combine(AppContext.BaseDirectory, "ReferenceData", "zstd");
     private static readonly JsonElement Manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Root, "zstd.json"))).RootElement;
 
+#if NET11_0_OR_GREATER
+    [Fact]
+    public void ReadsChecksummedFramesFromTheRuntimeEncoder()
+    {
+        byte[] data = new byte[256 * 1024];
+        new Random(42).NextBytes(data.AsSpan(0, 4096));
+        for (int offset = 4096; offset < data.Length; offset += 4096)
+            data.AsSpan(0, 4096).CopyTo(data.AsSpan(offset));
+
+        using var output = new MemoryStream();
+        var options = new System.IO.Compression.ZstandardCompressionOptions { AppendChecksum = true };
+        using (var encoder = new System.IO.Compression.ZstandardStream(output, options, leaveOpen: true))
+            encoder.Write(data);
+        byte[] frame = output.ToArray();
+        Assert.True(Zstandard.ReadFrameHeader(frame).HasChecksum);
+        Assert.Equal(data, Zstandard.DecompressExact(frame, data.Length));
+        frame[^1] ^= 1;
+        Assert.Throws<InvalidDataException>(() => Zstandard.Decompress(frame, data.Length));
+    }
+#endif
+
     public static TheoryData<string> Fixtures()
     {
         var data = new TheoryData<string>();

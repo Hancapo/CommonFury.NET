@@ -36,7 +36,10 @@ and DLC tokens. Zstandard, XXH64, ASTC decoding and block-linear layouts are not
 
 ## Size
 
-Every row passes the native test suite. Settings accumulate, Windows x64, .NET 10; sizes shift by a few KB as the library changes:
+The .NET 11 Release build for Windows x64 produces a 1,861,120-byte `commonfury_native.dll` with the project defaults.
+The separate `commonfury_texture.dll` is 2,173,440 bytes.
+
+The following measurements used .NET 10 on Windows x64. Each row adds to the previous settings.
 
 | Configuration | DLL bytes |
 |---|---|
@@ -48,9 +51,8 @@ Every row passes the native test suite. Settings accumulate, Windows x64, .NET 1
 | + `UseSystemResourceKeys` (not used: framework error text becomes resource keys) | 1,704,960 |
 | + `IlcDisableReflection` (not used: unsupported, no gain) | 1,704,960 |
 
-The rows above were measured before `cf_bc1_encode`/`decode` moved to the shared texture codec, whose parallel mip and block
-encoding adds about 126 KB: the project default is now 1,847,296 bytes.
+The rows above predate the shared texture codec. With that codec, the .NET 10 build measured 1,847,296 bytes.
 
-For reference, an empty Native AOT library with one export and the same settings is 727,040 bytes: that is the runtime floor.
+For reference, an empty .NET 10 Native AOT library with one export and the same settings measured 727,040 bytes.
 CommonFury's own compiled code is about 157 KB; the rest of the ~1 MB above the floor is framework code it uses
 (collections, LINQ, number formatting, JSON diagnostics, DEFLATE/zlib).

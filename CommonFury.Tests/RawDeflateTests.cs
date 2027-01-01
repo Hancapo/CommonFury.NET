@@ -24,6 +24,27 @@ public sealed class RawDeflateTests
         Assert.Equal(Decoded, RawDeflate.Decompress(DeflateFixture, 1000, zeroHistory));
     }
 
+    [Fact]
+    public void ExactDecodePreservesOverlappingInputUntilTheTrailerIsChecked()
+    {
+        var buffer = new byte[Decoded.Length];
+        DeflateFixture.CopyTo(buffer, 0);
+        BinaryPrimitives.WriteUInt32BigEndian(buffer.AsSpan(DeflateFixture.Length), Checksums.Adler32(Decoded));
+        RawDeflate.DecompressExact(buffer.AsSpan(0, DeflateFixture.Length + 4), buffer);
+        Assert.Equal(Decoded, buffer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PendingOutputCanRemainAfterAllInputIsConsumed(bool zeroHistory)
+    {
+        // The final match spans the end of a short destination even after its last code has been read.
+        Assert.Equal(Decoded[..16], RawDeflate.DecompressPrefix(DeflateFixture, 16, zeroHistory));
+        Assert.Equal("DEFLATE output exceeds its declared size.",
+            Assert.Throws<InvalidDataException>(() => RawDeflate.DecompressExact(DeflateFixture, 16, zeroHistory)).Message);
+    }
+
     [Theory]
     [InlineData(0)] [InlineData(32)] [InlineData(262160)]
     public void CompressRoundTripsAndEmitsAFinalBlockForEmptyInput(int length)
